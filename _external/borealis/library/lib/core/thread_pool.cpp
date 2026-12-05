@@ -171,8 +171,16 @@ void ThreadPool::threadEntry(int i) {
             jobs_.pop();
         }
 
-        // Do the job without holding any locks
-        job();
+        // Do the job without holding any locks. Never let an exception escape
+        // a worker thread: that calls std::terminate() and aborts the whole app
+        // (seen as a 0xCA8 User Break crash on Switch).
+        try {
+            job();
+        } catch (const std::exception& e) {
+            brls::Logger::error("ThreadPool job exception: {}", e.what());
+        } catch (...) {
+            brls::Logger::error("ThreadPool job threw an unknown exception");
+        }
     }
 
 }

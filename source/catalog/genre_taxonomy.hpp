@@ -337,6 +337,50 @@ inline std::vector<std::string> mapRawTokenToCanonical(const std::string& raw) {
 
     auto it = kTagMap.find(token);
     if (it != kTagMap.end()) return it->second;
+
+    // Chinese fine-grained genres from the Feishu catalog (e.g. "派对合集",
+    // "动作冒险", "解谜"). The English/Russian kTagMap above misses ~95% of
+    // the 3707 distinct Chinese genre values, so aggregate them by substring
+    // into the existing 23 canonical IDs. Order matters: more specific
+    // multi-word tokens are checked before their generic substrings.
+    static const std::vector<std::pair<std::string, std::vector<std::string>>> kChineseGenres = {
+        {"类银河恶魔城", {"metroidvania"}}, {"银河恶魔城", {"metroidvania"}},
+        {"视觉小说", {"visual_novel"}}, {"角色扮演", {"rpg"}},
+        {"文字冒险", {"visual_novel"}}, {"互动电影", {"visual_novel"}},
+        {"解谜", {"puzzle"}}, {"益智", {"puzzle"}},
+        {"平台跳跃", {"platformer"}}, {"平台动作", {"platformer"}}, {"平台", {"platformer"}},
+        {"射击", {"shooter"}}, {"模拟", {"simulation"}},
+        {"策略", {"strategy"}}, {"派对", {"party"}}, {"聚会", {"party"}},
+        {"休闲", {"arcade"}}, {"竞速", {"racing"}}, {"赛车", {"racing"}},
+        {"卡牌", {"card_board"}}, {"棋牌", {"card_board"}},
+        {"恐怖", {"horror"}}, {"体育", {"sports"}},
+        {"音乐", {"music"}}, {"节奏", {"music"}},
+        {"街机", {"arcade"}}, {"肉鸽", {"roguelike"}},
+        {"潜行", {"stealth"}}, {"教育", {"education"}}, {"学习", {"education"}},
+        {"格斗", {"fighting"}}, {"动作", {"action"}}, {"冒险", {"adventure"}},
+        // Additional fine-grained Feishu genres with unambiguous mapping.
+        {"迷你游戏合集", {"party"}},
+        {"互动影像", {"visual_novel"}}, {"真人影像", {"visual_novel"}},
+        {"视觉短篇", {"visual_novel"}}, {"视觉", {"visual_novel"}},
+        {"侦探", {"puzzle"}}, {"推理", {"puzzle"}}, {"密室", {"puzzle"}}, {"逃脱", {"puzzle"}},
+        {"消除", {"puzzle"}}, {"拼图", {"puzzle"}}, {"祖玛", {"puzzle"}}, {"泡泡", {"puzzle"}},
+        {"塔防", {"strategy"}}, {"战棋", {"strategy"}}, {"srpg", {"strategy"}}, {"战术", {"strategy"}},
+        {"回合", {"rpg"}}, {"jrpg", {"rpg"}}, {"arpg", {"action", "rpg"}}, {"rpg", {"rpg"}},
+        {"横版", {"platformer"}}, {"清关", {"action"}},
+        {"生存", {"simulation"}}, {"建造", {"simulation"}}, {"经营", {"simulation"}}, {"养成", {"simulation"}},
+        {"开放世界", {"adventure"}}, {"弹幕", {"shooter"}}, {"fps", {"shooter"}},
+    };
+    std::vector<std::string> chineseCanon;
+    for (const auto& kw : kChineseGenres) {
+        if (token.find(kw.first) != std::string::npos) {
+            for (const auto& c : kw.second) {
+                if (std::find(chineseCanon.begin(), chineseCanon.end(), c) == chineseCanon.end())
+                    chineseCanon.push_back(c);
+            }
+        }
+    }
+    if (!chineseCanon.empty()) return chineseCanon;
+
     const auto& canonicalIds = getAllCanonicalGenreIds();
     if (std::find(canonicalIds.begin(), canonicalIds.end(), token) != canonicalIds.end()) return {token};
     const auto& aliases = localizedGenreAliases();
