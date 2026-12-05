@@ -477,6 +477,29 @@ static int jsonErrno(const json& j) {
     return 0;
 }
 
+// 百度分享页 / api/list 返回的 size、isdir 字段有时是数字、有时是字符串。
+// nlohmann 的 json::value<T>(key, 默认值) 严格要求字段类型与默认值一致，
+// 字段是数字而默认值是字符串时会抛 type_error；该异常若逃逸到 brls::async
+// 工作线程会直接 std::terminate（表现为「由于发生错误，软件已关闭」）。
+// 以下 helper 做类型无关读取，彻底消除这类崩溃。
+static std::string jsonStr(const json& j, const char* key, const std::string& def = "") {
+    if (!j.is_object()) return def;
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def;
+    if (it->is_string()) return it->get<std::string>();
+    if (it->is_boolean()) return it->get<bool>() ? "1" : "0";
+    if (it->is_number()) return it->dump();
+    return def;
+}
+static bool jsonIsDir(const json& j, const char* key = "isdir") {
+    const std::string s = jsonStr(j, key, "0");
+    return s == "1" || s == "true";
+}
+static uint64_t jsonSize(const json& j, const char* key = "size") {
+    const std::string s = jsonStr(j, key, "0");
+    return static_cast<uint64_t>(std::strtoull(s.c_str(), nullptr, 10));
+}
+
 // recursive api/list walker (Port of list_tree()).
 static bool listTree(BaiduHttp& http, const std::string& dir, int depth,
                      std::vector<BaiduPanBackend::RemoteFile>& out, std::string& err,
@@ -498,15 +521,14 @@ static bool listTree(BaiduHttp& http, const std::string& dir, int depth,
     if (!listing.contains("list") || !listing["list"].is_array()) return true;
     for (const auto& entry : listing["list"]) {
         if (cancel && cancel->load()) return false;
-        const std::string path = entry.value("path", "");
-        const std::string isdir = entry.value("isdir", "0");
-        if (isdir == "1") {
+        const std::string path = jsonStr(entry, "path");
+        if (jsonIsDir(entry)) {
             if (!listTree(http, path, depth + 1, out, err, cancel)) return false;
         } else {
             BaiduPanBackend::RemoteFile f;
             f.path = path;
-            f.name = entry.value("server_filename", "");
-            f.size = static_cast<uint64_t>(std::strtoull(entry.value("size", "0").c_str(), nullptr, 10));
+            f.name = jsonStr(entry, "server_filename");
+            f.size = jsonSize(entry);
             out.push_back(std::move(f));
         }
     }
@@ -1244,80 +1266,92 @@ bool BaiduPanBackend::listShareFiles(const std::string& share_url,
     err = "built without libcurl development headers (TSNX_HAVE_CURL=0)";
     return false;
 #else
-    const std::string surl = surlFrom(share_url);
-    const std::string pwd = extractPwd(share_url);
-    if (surl.empty()) { err = "not a Baidu share URL"; return false; }
-    if (pwd.empty()) { err = "share URL has no password (?pwd=)"; return false; }
+    // 该函数运行在 brls::async 工作线程里：任何逃逸的异常都会 std::terminate，
+    // 表现为「由于发生错误，软件已关闭」。用 RAII 管 curl + 最外层 catch 兜底。
+    CURL* rawCurl = curl_easy_init();
+    if (!rawCurl) { err = "cannot init libcurl"; return false; }
+    struct CurlGuard {
+        CURL* c;
+        ~CurlGuard() { if (c) curl_easy_cleanup(c); }
+    } guard{rawCurl};
 
-    std::map<std::string, std::string> creds;
-    std::string bduss;
-    if (!loadBaiduCreds(creds, bduss, err)) return false;
+    try {
+        const std::string surl = surlFrom(share_url);
+        const std::string pwd = extractPwd(share_url);
+        if (surl.empty()) { err = "not a Baidu share URL"; return false; }
+        if (pwd.empty()) { err = "share URL has no password (?pwd=)"; return false; }
 
-    CURL* curl = curl_easy_init();
-    if (!curl) { err = "cannot init libcurl"; return false; }
-    BaiduHttp http(curl);
-    http.cookies = creds;
-    auto cleanup = [&]() { curl_easy_cleanup(curl); };
+        std::map<std::string, std::string> creds;
+        std::string bduss;
+        if (!loadBaiduCreds(creds, bduss, err)) return false;
 
-    Params base = {{"channel", "chunlei"}, {"web", "1"}, {"clienttype", "0"}};
-    Params verifyParams = base;
-    verifyParams.push_back({"surl", surl});
-    verifyParams.push_back({"t", std::to_string(nowMillis())});
-    Params verifyForm = {{"pwd", pwd}, {"vcode", ""}, {"vcode_str", ""}};
-    Params verifyHeaders = {
-        {"Referer", "https://pan.baidu.com/share/init?surl=" + surl + "&pwd=" + pwd},
-        {"X-Requested-With", "XMLHttpRequest"},
-    };
-    json verify;
-    if (!http.jsonRequest("https://pan.baidu.com/share/verify", verifyParams, &verifyForm,
-                          BROWSER_UA, "", verifyHeaders, 45, nullptr, verify, err)) {
-        cleanup(); return false;
-    }
-    const auto bdIt = http.cookies.find("BDCLND");
-    if (jsonErrno(verify) != 0 || bdIt == http.cookies.end() || bdIt->second.empty()) {
-        err = "share/verify failed or no BDCLND";
-        cleanup(); return false;
-    }
-    const std::string bdclnd = bdIt->second;
+        BaiduHttp http(rawCurl);
+        http.cookies = creds;
 
-    HttpResponse page;
-    std::string pageErr;
-    if (!http.request("https://pan.baidu.com/s/1" + surl, {{"pwd", pwd}}, nullptr,
-                      BROWSER_UA, "BDCLND=" + bdclnd, {}, 45, nullptr, page, pageErr)) {
-        err = "share page fetch failed: " + pageErr;
-        cleanup(); return false;
-    }
-    const std::string flistJson = extractFileListJson(page.body);
-    if (flistJson.empty()) { err = "share page has no file_list (captcha?)"; cleanup(); return false; }
-    json fileList;
-    try { fileList = json::parse(flistJson); }
-    catch (const std::exception&) { err = "share page file_list is invalid JSON"; cleanup(); return false; }
-
-    std::vector<std::string> dirs;
-    if (fileList.is_array()) {
-        for (const auto& f : fileList) {
-            BaiduShareFile item;
-            item.path = f.value("path", f.value("server_filename", ""));
-            item.size = static_cast<uint64_t>(std::strtoull(f.value("size", "0").c_str(), nullptr, 10));
-            const std::string isdir = f.value("isdir", "0");
-            item.is_dir = (isdir == "1");
-            out_files.push_back(std::move(item));
-            if (item.is_dir) dirs.push_back(f.value("path", ""));
+        Params base = {{"channel", "chunlei"}, {"web", "1"}, {"clienttype", "0"}};
+        Params verifyParams = base;
+        verifyParams.push_back({"surl", surl});
+        verifyParams.push_back({"t", std::to_string(nowMillis())});
+        Params verifyForm = {{"pwd", pwd}, {"vcode", ""}, {"vcode_str", ""}};
+        Params verifyHeaders = {
+            {"Referer", "https://pan.baidu.com/share/init?surl=" + surl + "&pwd=" + pwd},
+            {"X-Requested-With", "XMLHttpRequest"},
+        };
+        json verify;
+        if (!http.jsonRequest("https://pan.baidu.com/share/verify", verifyParams, &verifyForm,
+                              BROWSER_UA, "", verifyHeaders, 45, nullptr, verify, err)) {
+            return false;
         }
-    }
-    for (const auto& d : dirs) {
-        std::vector<RemoteFile> nested;
-        if (!listTree(http, d, 1, nested, err, nullptr)) { cleanup(); return false; }
-        for (const auto& nf : nested) {
-            BaiduShareFile item;
-            item.path = nf.path;
-            item.size = nf.size;
-            item.is_dir = false;
-            out_files.push_back(std::move(item));
+        const auto bdIt = http.cookies.find("BDCLND");
+        if (jsonErrno(verify) != 0 || bdIt == http.cookies.end() || bdIt->second.empty()) {
+            err = "share/verify failed or no BDCLND";
+            return false;
         }
+        const std::string bdclnd = bdIt->second;
+
+        HttpResponse page;
+        std::string pageErr;
+        if (!http.request("https://pan.baidu.com/s/1" + surl, {{"pwd", pwd}}, nullptr,
+                          BROWSER_UA, "BDCLND=" + bdclnd, {}, 45, nullptr, page, pageErr)) {
+            err = "share page fetch failed: " + pageErr;
+            return false;
+        }
+        const std::string flistJson = extractFileListJson(page.body);
+        if (flistJson.empty()) { err = "share page has no file_list (captcha?)"; return false; }
+        json fileList;
+        try { fileList = json::parse(flistJson); }
+        catch (const std::exception&) { err = "share page file_list is invalid JSON"; return false; }
+
+        std::vector<std::string> dirs;
+        if (fileList.is_array()) {
+            for (const auto& f : fileList) {
+                BaiduShareFile item;
+                std::string path = jsonStr(f, "path");
+                if (path.empty()) path = jsonStr(f, "server_filename");
+                item.path = path;
+                item.size = jsonSize(f);
+                item.is_dir = jsonIsDir(f);
+                out_files.push_back(std::move(item));
+                if (item.is_dir) dirs.push_back(path);
+            }
+        }
+        for (const auto& d : dirs) {
+            std::vector<RemoteFile> nested;
+            if (!listTree(http, d, 1, nested, err, nullptr)) return false;
+            for (const auto& nf : nested) {
+                BaiduShareFile item;
+                item.path = nf.path;
+                item.size = nf.size;
+                item.is_dir = false;
+                out_files.push_back(std::move(item));
+            }
+        }
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("listShareFiles exception: ") + e.what();
+        util::logLine(err);
+        return false;
     }
-    cleanup();
-    return true;
 #endif
 }
 
