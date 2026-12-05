@@ -1120,17 +1120,19 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
             }
         }
     };
-    // Primary: UA=pan.baidu.com. Fall back to DL_UA if no URLs came back.
+    // Primary: DL_UA (netdisk;P2SP;...) yields ~10 direct URLs. UA=pan.baidu.com
+    // only returns ~2 and is kept as a fallback. Range downloads must use the
+    // same UA family, so prefer the one that gives us the most connections.
     json located;
     if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file", makeLocateParams(),
-                         nullptr, LOCATE_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
+                         nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
                          cancel, located, err)) {
         collectUrls(located);
     }
     if (urls_.empty()) {
         json located2;
         if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file", makeLocateParams(),
-                             nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
+                             nullptr, LOCATE_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
                              cancel, located2, err)) {
             collectUrls(located2);
         }
@@ -1264,21 +1266,41 @@ void BaiduPanBackend::close() {
 
 #if TSNX_BAIDU_HAVE_CURL
     // Best-effort delete of the transferred copy: PCS method=delete, BDUSS only.
-    if (!bduss.empty() && !tmpdir.empty() && curl_handle_) {
-        auto* curl = static_cast<CURL*>(curl_handle_);
-        BaiduHttp http(curl);
-        http.cookies["BDUSS"] = bduss;
-        json deleted;
-        std::string err;
-        const Params form = {{"path", tmpdir}};
-        if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
-                             {{"app_id", "266719"}, {"method", "delete"}}, &form,
-                             DL_UA, "BDUSS=" + bduss, {}, cfg_.timeout_sec,
-                             nullptr, deleted, err)) {
-            util::logLine("baidu_pan: temp folder cleanup errno=" +
-                          std::to_string(jsonErrno(deleted)));
+    // Use a LOCAL curl handle, never the shared curl_handle_: open() may still
+    // be running on another thread and can curl_easy_cleanup() that handle at
+    // any moment. Reusing it here is a use-after-free -> null-pointer crash.
+    // A fresh handle also keeps the delete independent of open()'s lifecycle.
+    if (!bduss.empty() && !tmpdir.empty()) {
+        CURL* cleanupCurl = curl_easy_init();
+        if (!cleanupCurl) {
+            util::logLine("baidu_pan: temp folder cleanup cannot init curl");
         } else {
-            util::logLine("baidu_pan: temp folder cleanup failed (ignored)");
+            struct CleanupCurlGuard {
+                CURL* c;
+                ~CleanupCurlGuard() { if (c) curl_easy_cleanup(c); }
+            } cleanupGuard{cleanupCurl};
+            BaiduHttp http(cleanupCurl);
+            http.cookies["BDUSS"] = bduss;
+            const Params form = {{"path", tmpdir}};
+            bool removed = false;
+            for (int attempt = 0; attempt < 2 && !removed; ++attempt) {
+                json deleted;
+                std::string err;
+                if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
+                                     {{"app_id", "266719"}, {"method", "delete"}}, &form,
+                                     DL_UA, "BDUSS=" + bduss, {}, cfg_.timeout_sec,
+                                     nullptr, deleted, err) &&
+                    jsonErrno(deleted) == 0) {
+                    removed = true;
+                } else {
+                    util::logLine("baidu_pan: temp folder cleanup attempt " +
+                                  std::to_string(attempt + 1) + " failed: " + err +
+                                  " errno=" + std::to_string(jsonErrno(deleted)));
+                }
+            }
+            if (removed) {
+                util::logLine("baidu_pan: temp folder cleanup removed " + tmpdir);
+            }
         }
     }
 #endif

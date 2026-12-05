@@ -5133,8 +5133,13 @@ bool DownloadManager::startHybridInstall(size_t index) {
         return true;
     }
 
+    const bool is_baidu_share = datasource::BaiduPanBackend::isBaiduShareUrl(normalizeTorrentLink(item.magnet));
     if (item.torrent_hash.empty()) {
-        item.torrent_hash = extractBtihHash(normalizeTorrentLink(item.magnet));
+        // Baidu share links carry no BTIH; use the deterministic synthetic hash
+        // instead of extractBtihHash(), which would return empty and abort.
+        item.torrent_hash = is_baidu_share
+            ? datasource::BaiduPanBackend::makeSyntheticHash(normalizeTorrentLink(item.magnet))
+            : extractBtihHash(normalizeTorrentLink(item.magnet));
     }
     if (item.torrent_hash.empty()) {
         util::logLine("download: hybrid install missing torrent hash");
@@ -5231,6 +5236,14 @@ bool DownloadManager::startHybridInstall(size_t index) {
         item.preload_stream_name = install_stream_name;
     }
 
+    // Baidu share items have no torrent metadata: their file index and size were
+    // resolved from the share listing during file selection. There is no
+    // getTorrentFiles() to wait on (torrent_id == -1), so skip the metadata wait
+    // that otherwise stalls for 2 minutes with no speed/progress.
+    const bool baidu_no_metadata =
+        datasource::BaiduPanBackend::isBaiduShareUrl(normalizeTorrentLink(item.magnet)) &&
+        install_file_index >= 0 && item.install_total > 0;
+
     uint64_t install_file_size = 0;
     if (!item.game_staged) {
         std::vector<torrent::TorrentFileInfo> files;
@@ -5239,7 +5252,7 @@ bool DownloadManager::startHybridInstall(size_t index) {
             : (torrent_ && item.torrent_id >= 0 && torrent_->getTorrentFiles(item.torrent_id, files));
         if (got_files) item.game_metadata_wait_started = {};
 
-        if (!got_files && !isLocalBackend() && !metadataTimedOut()) return false;
+        if (!got_files && !isLocalBackend() && !baidu_no_metadata && !metadataTimedOut()) return false;
 
         if (!got_files && isLocalBackend()) {
             if (!item.probe_job) {
@@ -5655,6 +5668,16 @@ bool DownloadManager::cancelDownload(size_t index, bool preserve_game_stage) {
     if (item.hybrid_installer) {
         item.hybrid_installer->cancel();
         item.hybrid_installer.reset();
+    }
+
+    // Baidu's open() runs asynchronously and performs the share transfer. If we
+    // close() while it is mid-transfer, the backend deletes the (still empty)
+    // temp folder and Baidu writes the copy back afterwards -> leftover files
+    // pile up in the netdisk. cancel_flag was set above, so open() unwinds fast;
+    // wait for it to settle before close() so cleanup happens last. Bounded wait
+    // only guards against a hung request.
+    if (item.open_future && item.open_future->valid()) {
+        item.open_future->wait_for(std::chrono::seconds(5));
     }
     if (item.game_install_source) item.game_install_source->close();
 
