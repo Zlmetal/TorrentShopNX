@@ -6341,7 +6341,9 @@ bool DownloadManager::probeTorrentFiles(const std::string& magnet,
     const std::string link = normalizeTorrentLink(magnet);
     if (datasource::BaiduPanBackend::isBaiduShareUrl(link)) {
         std::vector<datasource::BaiduShareFile> share_files;
-        if (!datasource::BaiduPanBackend::listShareFiles(link, share_files, out_error)) {
+        std::string share_err;
+        if (!datasource::BaiduPanBackend::listShareFiles(link, share_files, share_err)) {
+            if (out_error) *out_error = std::move(share_err);
             return false;
         }
         out_files.reserve(share_files.size());
