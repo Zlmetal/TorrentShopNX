@@ -593,6 +593,9 @@ static BlockFetchResult downloadRange(const std::string& url,
     BlockFetchResult result;
     if (retryCount < 1) retryCount = 1;
     const std::string expectedRange = "bytes=" + std::to_string(start) + "-" + std::to_string(end);
+    // HTTP 206 response header uses "bytes <start>-<end>/<total>" (space, no '=',
+    // trailing '/total'), which is a different format from the Range request value.
+    const std::string expectedContentRange = "bytes " + std::to_string(start) + "-" + std::to_string(end) + "/";
 
     for (int attempt = 0; attempt < retryCount; ++attempt) {
         if ((cancel && cancel->load()) || g_appExiting.load()) {
@@ -685,8 +688,11 @@ static BlockFetchResult downloadRange(const std::string& url,
         else if (res == CURLE_COULDNT_CONNECT || res == CURLE_COULDNT_RESOLVE_HOST) result.failure = ReadFailureKind::NoResponse;
         else if (res != CURLE_OK) result.failure = ReadFailureKind::Other;
 
-        if (res == CURLE_OK && httpCode == 206 && rc.got206 &&
-            rc.contentRange.find(expectedRange) != std::string::npos &&
+        // Some CDNs omit Content-Range entirely; accept that case as long as
+        // we got a 206 and the exact number of requested bytes.
+        const bool rangeOk = rc.contentRange.empty() ||
+            rc.contentRange.find(expectedContentRange) != std::string::npos;
+        if (res == CURLE_OK && httpCode == 206 && rc.got206 && rangeOk &&
             !ctx.overflow && result.data.size() == static_cast<size_t>(end - start + 1)) {
             result.ok = true;
             result.failure = ReadFailureKind::None;
