@@ -47,16 +47,27 @@ jobs:
           ls -lh TorrentShopNX.elf TorrentShopNX.nro
           sha256sum TorrentShopNX.nro
 
+      - name: Upload ELF artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TorrentShopNX-elf
+          path: TorrentShopNX.elf
+          if-no-files-found: warn
+
       - name: Resolve crash addresses
         shell: bash
         run: |
           set -e
-          TOOLDIR="${DEVKITPRO:-/opt/devkitpro}/devkita64/bin"
-          echo "tool dir: $TOOLDIR"
-          ls "$TOOLDIR" | grep -E 'addr2line|readelf|nm' || true
-          A2L=$(command -v aarch64-none-elf-addr2line || echo "$TOOLDIR/aarch64-none-elf-addr2line")
-          READELF=$(command -v aarch64-none-elf-readelf || echo "$TOOLDIR/aarch64-none-elf-readelf")
-          NM=$(command -v aarch64-none-elf-nm || echo "$TOOLDIR/aarch64-none-elf-nm")
+          echo "===== locating binutils ====="
+          echo "PATH=$PATH"
+          echo "DEVKITPRO=${DEVKITPRO:-unset}"
+          which aarch64-none-elf-g++ || true
+          find / -type f \( -name 'aarch64-none-elf-addr2line' -o -name 'llvm-addr2line' \) 2>/dev/null | head -5
+          A2L=$(find / -type f \( -name 'aarch64-none-elf-addr2line' -o -name 'llvm-addr2line' \) 2>/dev/null | head -1)
+          READELF=$(find / -type f -name 'aarch64-none-elf-readelf' 2>/dev/null | head -1)
+          NM=$(find / -type f -name 'aarch64-none-elf-nm' 2>/dev/null | head -1)
+          echo "A2L=$A2L READELF=$READELF NM=$NM"
           echo "===== .text section ====="
           "$READELF" -S TorrentShopNX.elf | grep -A1 -E ' \.text| \.rodata' || true
           echo "===== first/last text symbols ====="
