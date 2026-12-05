@@ -51,23 +51,29 @@ jobs:
         shell: bash
         run: |
           set -e
+          TOOLDIR="${DEVKITPRO:-/opt/devkitpro}/devkita64/bin"
+          echo "tool dir: $TOOLDIR"
+          ls "$TOOLDIR" | grep -E 'addr2line|readelf|nm' || true
+          A2L=$(command -v aarch64-none-elf-addr2line || echo "$TOOLDIR/aarch64-none-elf-addr2line")
+          READELF=$(command -v aarch64-none-elf-readelf || echo "$TOOLDIR/aarch64-none-elf-readelf")
+          NM=$(command -v aarch64-none-elf-nm || echo "$TOOLDIR/aarch64-none-elf-nm")
           echo "===== .text section ====="
-          aarch64-none-elf-readelf -S TorrentShopNX.elf | grep -A1 -E ' \.text| \.rodata' || true
+          "$READELF" -S TorrentShopNX.elf | grep -A1 -E ' \.text| \.rodata' || true
           echo "===== first/last text symbols ====="
-          aarch64-none-elf-nm -n TorrentShopNX.elf | grep -i ' [tT] ' | head -5
-          aarch64-none-elf-nm -n TorrentShopNX.elf | grep -i ' [tT] ' | tail -5
+          "$NM" -n TorrentShopNX.elf | grep -i ' [tT] ' | head -5
+          "$NM" -n TorrentShopNX.elf | grep -i ' [tT] ' | tail -5
           echo "===== addr2line: current-build crash sites ====="
           for a in 0xa187a0 0xa187a4 0xa23e00 0xa23e04; do
             echo "--- $a ---"
-            aarch64-none-elf-addr2line -e TorrentShopNX.elf -f -C -i "$a" || true
+            "$A2L" -e TorrentShopNX.elf -f -C -i "$a" || true
           done
           echo "===== addr2line: older-build crash sites ====="
           for a in 0xa1fa40 0xa1fa44 0xa1fc60 0xa1fc64; do
             echo "--- $a ---"
-            aarch64-none-elf-addr2line -e TorrentShopNX.elf -f -C -i "$a" || true
+            "$A2L" -e TorrentShopNX.elf -f -C -i "$a" || true
           done
           echo "===== addr2line: crashed-thread stacks ====="
           for a in 0xa23df8 0xa25644 0xa22584 0xa0413c 0xa1a414 0xa1a298 0xa04314 0xa05668 0xa1dd9c 0xa1fb94 0xa19bfc 0xa1fc00 0xa1fc2c 0xa1874c 0xa1876c 0xa23d34 0xa23dcc 0xa23dac 0x4b8a50; do
             echo "--- $a ---"
-            aarch64-none-elf-addr2line -e TorrentShopNX.elf -f -C "$a" || true
+            "$A2L" -e TorrentShopNX.elf -f -C "$a" || true
           done
