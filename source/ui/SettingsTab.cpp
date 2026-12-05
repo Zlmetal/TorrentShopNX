@@ -6,6 +6,7 @@
 #include "DownloadUiManager.hpp"
 #include "StorageTabView.hpp"
 #include "QrCodeView.hpp"
+#include "../datasource/baidu_login.h"
 #include "RetroUpdateDialog.hpp"
 #include "BugReportFlow.hpp"
 #include "VirtualKeyboard.hpp"
@@ -1205,6 +1206,59 @@ brls::View* SettingsTab::buildDownloadsTab() {
         brls::Application::notify("app/settings/mode_changed"_i18n);
     });
     box->addView(modeCell);
+
+    // Baidu Pan: show a QR code in-app and keep the resulting credentials on
+    // the Switch (data/baidu_creds.json), never in the cloud.
+    auto* baiduLoginCell = new brls::DetailCell();
+    baiduLoginCell->setText("app/settings/baidu_login_qr"_i18n);
+    auto updateBaiduLoginDisplay = [baiduLoginCell]() {
+        baiduLoginCell->setDetailText(datasource::baiduHasCredentials()
+            ? "app/settings/baidu_login_ok"_i18n
+            : "app/settings/baidu_login_no_creds"_i18n);
+    };
+    updateBaiduLoginDisplay();
+    baiduLoginCell->registerClickAction([updateBaiduLoginDisplay, alive = aliveToken_](brls::View*) {
+        if (!alive || !*alive) return true;
+
+        std::string err;
+        std::string qrContent;
+        std::string sign;
+        if (!datasource::baiduLoginStart(qrContent, sign, err)) {
+            brls::Application::notify(err);
+            return true;
+        }
+
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        auto result = std::make_shared<datasource::BaiduLoginResult>();
+        ui::QrDialog::open(
+            "app/settings/baidu_login_qr"_i18n,
+            qrContent,
+            "app/settings/baidu_login_hint"_i18n,
+            [cancel, result, updateBaiduLoginDisplay, alive]() {
+                cancel->store(true);
+                if (!result->success) return;
+                std::string saveErr;
+                if (!datasource::baiduLoginSave(*result, saveErr)) {
+                    brls::Application::notify(saveErr);
+                    return;
+                }
+                brls::sync([updateBaiduLoginDisplay, alive]() {
+                    if (!alive || !*alive) return;
+                    updateBaiduLoginDisplay();
+                    brls::Application::notify("app/settings/baidu_login_ok"_i18n);
+                });
+            });
+
+        brls::async([cancel, result, sign, alive]() {
+            if (!datasource::baiduLoginPoll(sign, 180, cancel.get(), *result)) return;
+            brls::sync([cancel]() {
+                // Success: dismiss the QR dialog so on_closed saves the creds.
+                brls::Application::popActivity(brls::TransitionAnimation::FADE);
+            });
+        });
+        return true;
+    });
+    box->addView(baiduLoginCell);
 
     const auto serverVis = (initialMode == 0) ? brls::Visibility::VISIBLE : brls::Visibility::GONE;
     remoteUrlCell->setVisibility(serverVis);

@@ -29,7 +29,7 @@ jobs:
             switch-curl switch-mbedtls switch-zlib switch-libarchive \
             switch-bzip2 switch-lz4 switch-expat switch-zstd \
             switch-libpng switch-libjpeg-turbo switch-glfw \
-            switch-liblzma switch-liblzma; do
+            switch-liblzma; do
             dkp-pacman -S --noconfirm "$pkg" || echo "skip $pkg"
           done
           echo "DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}"
@@ -64,14 +64,23 @@ jobs:
             build.log
           if-no-files-found: warn
 
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download NRO
+        uses: actions/download-artifact@v4
+        with:
+          name: TorrentShopNX-nro
+
       - name: Publish NRO to rolling release
-        if: success()
-        shell: bash
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: baidu-backend-latest
+          name: 百度网盘版（最新）
+          body: 自动构建：每次目录同步或源码更新后覆盖为最新 NRO
+          target_commitish: feature/baidu-pan-backend
+          files: TorrentShopNX.nro
+          fail_on_asset_replacement: false
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          TAG=baidu-backend-latest
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "百度网盘版（最新）" --notes "自动构建：每次目录同步或源码更新后覆盖为最新 NRO" --target feature/baidu-pan-backend
-          gh release upload "$TAG" TorrentShopNX.nro --clobber
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
