@@ -21,6 +21,7 @@ import random
 import re
 import sys
 import time
+import unicodedata
 
 SHARE_TOKEN = "shrcnyemBAb80zD6G60O4qrATS2"
 API = "https://rcnveb68nso4.feishu.cn/space/api/bitable/form/external/list_records"
@@ -45,6 +46,38 @@ PORT_KEYWORDS = (
 )
 # tag 字段里明确带「移植」的一律算移植；其余靠关键词。
 MIN_RECORDS = 6000  # 低于此数视为抓取异常，拒绝覆盖已有目录
+
+# 封面映射表：按游戏名（英文优先、中文次之）匹配公开封面库。
+# 由 tools/cover_index.json 提供（约 7868 条，从 switch-game-collection 生成）。
+_COVER_INDEX = None
+COVER_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index.json")
+
+
+def load_cover_index():
+    global _COVER_INDEX
+    if _COVER_INDEX is None:
+        try:
+            with open(COVER_INDEX_PATH, encoding="utf-8") as f:
+                _COVER_INDEX = json.load(f)
+        except (OSError, ValueError):
+            _COVER_INDEX = {}
+    return _COVER_INDEX
+
+
+def normalize_name(s):
+    """NFKC 归一化后只留字母数字与中日韩汉字，用于宽容匹配游戏名。"""
+    s = unicodedata.normalize("NFKC", str(s)).lower()
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", s)
+
+
+def lookup_cover(g):
+    idx = load_cover_index()
+    for key in (normalize_name(g.get("en")), normalize_name(g.get("cn"))):
+        if key and len(key) >= 3:
+            cover = idx.get(key)
+            if cover:
+                return cover
+    return ""
 
 
 def field_value(fv):
@@ -193,7 +226,7 @@ def build_entry(g):
         "year": year,
         "multiplayer": players,
         "description": description,
-        "cover": "",
+        "cover": clean(lookup_cover(g)),
     }
 
 
