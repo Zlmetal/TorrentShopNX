@@ -2,9 +2,15 @@ name: Build Switch NRO
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch to build'
+        required: false
+        default: 'feature/baidu-pan-backend'
   push:
     branches:
       - feature/baidu-pan-backend
+      - main
 
 jobs:
   build:
@@ -15,7 +21,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: feature/baidu-pan-backend
+          ref: ${{ github.event.inputs.ref || github.ref }}
 
       - name: Install Switch portlibs
         shell: bash
@@ -26,7 +32,7 @@ jobs:
             switch-curl switch-mbedtls switch-zlib switch-libarchive \
             switch-bzip2 switch-lz4 switch-expat switch-zstd \
             switch-libpng switch-libjpeg-turbo switch-glfw \
-            switch-liblzma switch-liblzma; do
+            switch-liblzma; do
             dkp-pacman -S --noconfirm "$pkg" || echo "skip $pkg"
           done
           echo "DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}"
