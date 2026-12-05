@@ -58,33 +58,28 @@ jobs:
       - name: Resolve crash addresses
         shell: bash
         run: |
-          set -e
-          echo "===== locating binutils ====="
-          echo "PATH=$PATH"
-          echo "DEVKITPRO=${DEVKITPRO:-unset}"
-          which aarch64-none-elf-g++ || true
-          find / -type f \( -name 'aarch64-none-elf-addr2line' -o -name 'llvm-addr2line' \) 2>/dev/null | head -5
-          A2L=$(find / -type f \( -name 'aarch64-none-elf-addr2line' -o -name 'llvm-addr2line' \) 2>/dev/null | head -1)
-          READELF=$(find / -type f -name 'aarch64-none-elf-readelf' 2>/dev/null | head -1)
-          NM=$(find / -type f -name 'aarch64-none-elf-nm' 2>/dev/null | head -1)
-          echo "A2L=$A2L READELF=$READELF NM=$NM"
+          set +e
+          BINDIR=/opt/devkitpro/devkitA64/bin
+          A2L="$BINDIR/aarch64-none-elf-addr2line"
+          READELF="$BINDIR/aarch64-none-elf-readelf"
+          NM="$BINDIR/aarch64-none-elf-nm"
+          echo "A2L=$A2L exists=$([ -x "$A2L" ] && echo yes || echo no)"
           echo "===== .text section ====="
-          "$READELF" -S TorrentShopNX.elf | grep -A1 -E ' \.text| \.rodata' || true
-          echo "===== first/last text symbols ====="
-          "$NM" -n TorrentShopNX.elf | grep -i ' [tT] ' | head -5
-          "$NM" -n TorrentShopNX.elf | grep -i ' [tT] ' | tail -5
-          echo "===== addr2line: current-build crash sites ====="
+          "$READELF" -S TorrentShopNX.elf | grep -A1 -E ' \.text| \.rodata'
+          echo "===== image base ====="
+          "$READELF" -h TorrentShopNX.elf | grep -i 'entry'
+          echo "===== addr2line: current-build crash sites (inlined) ====="
           for a in 0xa187a0 0xa187a4 0xa23e00 0xa23e04; do
             echo "--- $a ---"
-            "$A2L" -e TorrentShopNX.elf -f -C -i "$a" || true
+            "$A2L" -e TorrentShopNX.elf -f -C -i "$a"
           done
-          echo "===== addr2line: older-build crash sites ====="
+          echo "===== addr2line: older-build crash sites (inlined) ====="
           for a in 0xa1fa40 0xa1fa44 0xa1fc60 0xa1fc64; do
             echo "--- $a ---"
-            "$A2L" -e TorrentShopNX.elf -f -C -i "$a" || true
+            "$A2L" -e TorrentShopNX.elf -f -C -i "$a"
           done
           echo "===== addr2line: crashed-thread stacks ====="
           for a in 0xa23df8 0xa25644 0xa22584 0xa0413c 0xa1a414 0xa1a298 0xa04314 0xa05668 0xa1dd9c 0xa1fb94 0xa19bfc 0xa1fc00 0xa1fc2c 0xa1874c 0xa1876c 0xa23d34 0xa23dcc 0xa23dac 0x4b8a50; do
             echo "--- $a ---"
-            "$A2L" -e TorrentShopNX.elf -f -C "$a" || true
+            "$A2L" -e TorrentShopNX.elf -f -C "$a"
           done
