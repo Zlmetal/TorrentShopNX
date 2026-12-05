@@ -78,8 +78,13 @@ jobs:
             echo "--- $a ---"
             "$A2L" -e TorrentShopNX.elf -f -C -i "$a"
           done
-          echo "===== addr2line: crashed-thread stacks ====="
-          for a in 0xa23df8 0xa25644 0xa22584 0xa0413c 0xa1a414 0xa1a298 0xa04314 0xa05668 0xa1dd9c 0xa1fb94 0xa19bfc 0xa1fc00 0xa1fc2c 0xa1874c 0xa1876c 0xa23d34 0xa23dcc 0xa23dac 0x4b8a50; do
+          echo "===== addr2line: CRASH THREAD real stacks (latest build 820a23bf) ====="
+          for a in 0xa04254 0xa043a8 0xab4e5c 0x960548 0x95f1f0 0x96a50c 0x9487b8 0x9498cc 0x944de8 0x46c058 0x46cad0 0x46cecc 0x3aad6c 0xa6ed44 0xace474 0x3ab35c 0x472114 0xa736dc 0xa1d714 0xa04dc8 0xa175e8 0xa170d0 0xa1d5ec; do
+            echo "--- $a ---"
+            "$A2L" -e TorrentShopNX.elf -f -C -i "$a"
+          done
+          echo "===== addr2line: older-build crash thread (100d7fa1, approx) ====="
+          for a in 0x9f8bf4 0x9f8d48 0xaa6d1c 0x954ee8 0x953b90 0x95eeac 0x93d158 0x93e26c 0x939788 0xa62124 0xac0334; do
             echo "--- $a ---"
             "$A2L" -e TorrentShopNX.elf -f -C "$a"
           done
