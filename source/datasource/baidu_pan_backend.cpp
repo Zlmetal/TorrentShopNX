@@ -755,6 +755,12 @@ void BaiduPanBackend::reapPrefetches() {
 }
 
 void BaiduPanBackend::evictBefore(uint64_t keep_from_block) {
+    // cache_ is inserted into by the prefetch threads under mutex_ (see
+    // schedulePrefetch / ensureBlock). Traversing + erasing it here without
+    // the lock races with those insertions, corrupts the std::map nodes and
+    // ends in a libstdc++ panic -> svcBreak (0xCA8) from read(). This was the
+    // only cache_ access left outside mutex_.
+    std::lock_guard<std::mutex> lk(mutex_);
     for (auto it = cache_.begin(); it != cache_.end();) {
         if (it->first < keep_from_block) it = cache_.erase(it);
         else break;
@@ -848,8 +854,21 @@ void BaiduPanBackend::schedulePrefetch(uint64_t fromBlock) {
         in_flight_.insert(b);
         ++active;
         prefetches_.push_back(std::async(std::launch::async, [this, b]() {
+            // An exception escaping a std::async task calls std::terminate ->
+            // abort() -> uncatchable svcBreak (0xCA8) on Switch. Swallow it here
+            // so a single failed prefetch degrades to a synchronous refetch in
+            // ensureBlock() instead of taking down the whole app.
+            bool ok = false;
             std::vector<char> data;
-            const bool ok = fetchBlock(b, data);
+            try {
+                ok = fetchBlock(b, data);
+            } catch (const std::exception& e) {
+                util::logLine(std::string("baidu_pan: prefetch block ") +
+                              std::to_string(b) + " exception: " + e.what());
+            } catch (...) {
+                util::logLine(std::string("baidu_pan: prefetch block ") +
+                              std::to_string(b) + " unknown exception");
+            }
             {
                 std::lock_guard<std::mutex> lk2(mutex_);
                 in_flight_.erase(b);
