@@ -1,0 +1,73 @@
+name: Debug Crash Symbols
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  symbols:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: feature/baidu-pan-backend
+
+      - name: Install Switch portlibs
+        shell: bash
+        run: |
+          set -e
+          dkp-pacman -Syu --noconfirm || true
+          for pkg in switch-curl switch-mbedtls switch-zlib switch-libarchive \
+            switch-bzip2 switch-lz4 switch-expat switch-zstd switch-libpng \
+            switch-libjpeg-turbo switch-glfw switch-liblzma; do
+            dkp-pacman -S --noconfirm "$pkg" || echo "skip $pkg"
+          done
+          echo "DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}"
+
+      - name: Build borealis library
+        shell: bash
+        run: |
+          set -e
+          cd _external/borealis
+          cmake -B build -G Ninja -DPLATFORM_SWITCH=ON -DUSE_SHARED_LIB=OFF \
+            -DUSE_LIBROMFS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target borealis -j4
+
+      - name: Build NRO + ELF
+        shell: bash
+        run: |
+          set -e
+          export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
+          make -j4 > /dev/null 2>&1
+          ls -lh TorrentShopNX.elf TorrentShopNX.nro
+          sha256sum TorrentShopNX.nro
+
+      - name: Resolve crash addresses
+        shell: bash
+        run: |
+          set -e
+          echo "===== .text section ====="
+          aarch64-none-elf-readelf -S TorrentShopNX.elf | grep -A1 -E ' \.text| \.rodata' || true
+          echo "===== first/last text symbols ====="
+          aarch64-none-elf-nm -n TorrentShopNX.elf | grep -i ' [tT] ' | head -5
+          aarch64-none-elf-nm -n TorrentShopNX.elf | grep -i ' [tT] ' | tail -5
+          echo "===== addr2line: current-build crash sites ====="
+          for a in 0xa187a0 0xa187a4 0xa23e00 0xa23e04; do
+            echo "--- $a ---"
+            aarch64-none-elf-addr2line -e TorrentShopNX.elf -f -C -i "$a" || true
+          done
+          echo "===== addr2line: older-build crash sites ====="
+          for a in 0xa1fa40 0xa1fa44 0xa1fc60 0xa1fc64; do
+            echo "--- $a ---"
+            aarch64-none-elf-addr2line -e TorrentShopNX.elf -f -C -i "$a" || true
+          done
+          echo "===== addr2line: crashed-thread stacks ====="
+          for a in 0xa23df8 0xa25644 0xa22584 0xa0413c 0xa1a414 0xa1a298 0xa04314 0xa05668 0xa1dd9c 0xa1fb94 0xa19bfc 0xa1fc00 0xa1fc2c 0xa1874c 0xa1876c 0xa23d34 0xa23dcc 0xa23dac 0x4b8a50; do
+            echo "--- $a ---"
+            aarch64-none-elf-addr2line -e TorrentShopNX.elf -f -C "$a" || true
+          done
