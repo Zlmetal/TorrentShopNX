@@ -79,7 +79,7 @@ public:
 
 private:
     static constexpr int64_t kBlockSize = 4 * 1024 * 1024;
-    static constexpr size_t kPrefetchWindow = 8;
+    static constexpr size_t kPrefetchWindow = 2;  // 8 concurrent curls hit newlib stdio-lock svcBreak(0xCA8) on Switch
 
     BackendConfig cfg_;
     mutable std::mutex mutex_;

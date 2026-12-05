@@ -47,6 +47,13 @@ const char* const DL_UA =
     "JSbridge4.4.0;jointBridge;1.1.0;";
 const char* const DEV = "34BC1A38C787A4453CC5FEA538429213|0";
 
+// On Switch, concurrent libcurl transfers race on newlib's global stdio
+// recursive lock: _fwrite_r -> rmutexLock -> mutexLock -> svcBreak(1), which
+// is an uncatchable 0xCA8 abort (confirmed by symbolized crash reports).
+// Serializing every curl_easy_perform in this backend keeps that lock
+// single-threaded. Cost: one transfer at a time, but no crash and progress.
+static std::mutex g_curl_io_mutex;
+
 std::string lowerCopy(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
@@ -414,7 +421,13 @@ public:
             curl_easy_setopt(curl_, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
         }
 
-        const CURLcode res = curl_easy_perform(curl_);
+        // Serialize the actual transfer: concurrent libcurl writes race on newlib's
+        // global stdio lock (see g_curl_io_mutex comment at top of file).
+        CURLcode res;
+        {
+            std::lock_guard<std::mutex> ioLock(g_curl_io_mutex);
+            res = curl_easy_perform(curl_);
+        }
         if (res == CURLE_ABORTED_BY_CALLBACK || (cancel && cancel->load()) || g_appExiting.load()) {
             curl_slist_free_all(headers);
             err = "cancelled";
@@ -673,7 +686,13 @@ static BlockFetchResult downloadRange(const std::string& url,
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, baiduXferInfoCb);
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<void*>(static_cast<const void*>(cancel)));
 
-        const CURLcode res = curl_easy_perform(curl);
+        // Serialize the actual transfer: concurrent libcurl writes race on newlib's
+        // global stdio lock (see g_curl_io_mutex comment at top of file).
+        CURLcode res;
+        {
+            std::lock_guard<std::mutex> ioLock(g_curl_io_mutex);
+            res = curl_easy_perform(curl);
+        }
         long httpCode = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
         curl_slist_free_all(headers);
