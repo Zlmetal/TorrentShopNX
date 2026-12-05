@@ -535,6 +535,49 @@ static bool listTree(BaiduHttp& http, const std::string& dir, int depth,
     return true;
 }
 
+// Recursively list a directory INSIDE A SHARE via share/list.
+// api/list only lists the caller's OWN drive and returns errno=-9 on a
+// share-internal path (that was the "api/list errno=-9" preview crash).
+// Verified against a live share: params must carry shareid + uk (share_uk)
+// + dir; cookie is BDCLND only. Entries' `path` can be fed back as `dir` for
+// the next level, so this recurses correctly.
+static bool shareListTree(BaiduHttp& http, const std::string& dir,
+                          const std::string& shareid, const std::string& shareUk,
+                          const std::string& bdclnd, int depth,
+                          std::vector<BaiduPanBackend::RemoteFile>& out,
+                          std::string& err, const std::atomic<bool>* cancel) {
+    if (depth > 8) return true;
+    Params p = {{"showempty", "0"}, {"num", "10000"}, {"channel", "chunlei"},
+                {"web", "1"}, {"app_id", "250528"}, {"clienttype", "0"},
+                {"dir", dir}, {"logid", ""}, {"shareid", shareid},
+                {"uk", shareUk}, {"page", "1"}};
+    json listing;
+    if (!http.jsonRequest("https://pan.baidu.com/share/list", p, nullptr,
+                          BROWSER_UA, "BDCLND=" + bdclnd, {}, 45, cancel,
+                          listing, err)) return false;
+    const int e = jsonErrno(listing);
+    if (e != 0) {
+        err = "share/list errno=" + std::to_string(e);
+        return false;
+    }
+    if (!listing.contains("list") || !listing["list"].is_array()) return true;
+    for (const auto& entry : listing["list"]) {
+        if (cancel && cancel->load()) return false;
+        const std::string path = jsonStr(entry, "path");
+        if (jsonIsDir(entry)) {
+            if (!shareListTree(http, path, shareid, shareUk, bdclnd, depth + 1,
+                               out, err, cancel)) return false;
+        } else {
+            BaiduPanBackend::RemoteFile f;
+            f.path = path;
+            f.name = jsonStr(entry, "server_filename");
+            f.size = jsonSize(entry);
+            out.push_back(std::move(f));
+        }
+    }
+    return true;
+}
+
 // Range read of an arbitrary [start,end] block; used by fetchBlock().
 struct BlockFetchResult {
     bool ok = false;
@@ -1322,6 +1365,25 @@ bool BaiduPanBackend::listShareFiles(const std::string& share_url,
         try { fileList = json::parse(flistJson); }
         catch (const std::exception&) { err = "share page file_list is invalid JSON"; return false; }
 
+        // Need shareid + share_uk from the share page to list share-internal
+        // directories. Same parsing as open()'s transfer path.
+        const std::string shareid = digitsAfter(page.body, "\"shareid\":");
+        std::string shareUk;
+        {
+            const size_t p = page.body.find("/sharelink");
+            if (p != std::string::npos) {
+                size_t i = p + std::string("/sharelink").size();
+                const size_t start = i;
+                while (i < page.body.size() && std::isdigit(static_cast<unsigned char>(page.body[i]))) ++i;
+                if (i > start && i < page.body.size() && page.body[i] == '-')
+                    shareUk = page.body.substr(start, i - start);
+            }
+        }
+        if (shareid.empty() || shareUk.empty()) {
+            err = "cannot parse shareid/share_uk from share page";
+            return false;
+        }
+
         std::vector<std::string> dirs;
         if (fileList.is_array()) {
             for (const auto& f : fileList) {
@@ -1335,9 +1397,12 @@ bool BaiduPanBackend::listShareFiles(const std::string& share_url,
                 if (item.is_dir) dirs.push_back(path);
             }
         }
+        // Share-internal dirs must be walked with share/list, NOT api/list
+        // (api/list only sees the caller's own drive -> errno=-9).
         for (const auto& d : dirs) {
             std::vector<RemoteFile> nested;
-            if (!listTree(http, d, 1, nested, err, nullptr)) return false;
+            if (!shareListTree(http, d, shareid, shareUk, bdclnd, 1,
+                               nested, err, nullptr)) return false;
             for (const auto& nf : nested) {
                 BaiduShareFile item;
                 item.path = nf.path;
