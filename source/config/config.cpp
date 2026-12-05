@@ -314,7 +314,7 @@ ConfigManager::ConfigManager() {
     }
     torrserver_url_ = "http://192.168.1.100:8090";
     catalog_source_url_.clear();
-    data_mode_ = "local_client";
+    data_mode_ = "baidu_pan";
     keep_awake_during_downloads_ = true;
     backlight_timeout_ = 0;
     cache_cover_thumbnails_ = false;
@@ -584,6 +584,13 @@ std::string ConfigManager::getEffectiveCatalogSourceUrl() const {
 
     if (!isDefaultCatalogUrl(url)) {
         return url;
+    }
+
+    // Baidu edition: always use our hosted Chinese catalog (Baidu share links)
+    // in baidu_pan mode. Online full/diff updates then refresh the same file
+    // instead of overwriting it with the upstream rutracker catalog.
+    if (data_mode_ == "baidu_pan") {
+        return BAIDU_CATALOG_URL;
     }
 
     // Determine default catalog based on catalog_language_ (or active / configured UI language if "auto")

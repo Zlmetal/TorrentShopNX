@@ -6,6 +6,9 @@ on:
     branches:
       - feature/baidu-pan-backend
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -60,3 +63,15 @@ jobs:
             TorrentShopNX.nro
             build.log
           if-no-files-found: warn
+
+      - name: Publish NRO to rolling release
+        if: success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG=baidu-backend-latest
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "百度网盘版（最新）" --notes "自动构建：每次目录同步或源码更新后覆盖为最新 NRO" --target feature/baidu-pan-backend
+          gh release upload "$TAG" TorrentShopNX.nro --clobber

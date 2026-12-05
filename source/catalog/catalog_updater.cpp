@@ -161,6 +161,13 @@ void CatalogUpdater::checkAndRunScheduledUpdate() {
     bool was_empty = !initialCatalog || initialCatalog->empty();
     auto& cfg = config::ConfigManager::instance();
 
+    // Baidu edition ships a built-in Chinese catalog. Do NOT let the online
+    // updater overwrite it with the upstream rutracker catalog.
+    if (cfg.getDataMode() == "baidu_pan") {
+        util::logLine("catalog_updater: baidu_pan mode, skipping online catalog update");
+        return;
+    }
+
     const std::string appVersion = config::ConfigManager::APP_VERSION;
     const bool versionChanged = cfg.getCatalogAppVersion() != appVersion;
     // Remember the version once a full download succeeds, so an app update

@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <cstdint>
 #include <ctime>
 #include <thread>
 #include <chrono>
@@ -1137,6 +1138,52 @@ inline bool writeTextFile(const std::string& path, const std::string& body) {
         return false;
     }
     return true;
+}
+
+// Baidu edition: first-run migration + seed the built-in Chinese catalog.
+// The 6302 titles (each with a Baidu share link) are baked into romfs so the
+// Switch shows the Baidu catalog out of the box instead of the upstream
+// rutracker catalog. Runs once (mode migration) and whenever the local
+// catalog is empty (e.g. language switch produced a fresh path).
+inline void seedBaiduCatalogIfNeeded() {
+    auto& cfg = config::ConfigManager::instance();
+    const std::string marker = std::string(TSNX_DATA_DIR) + "/.baidu_edition_v2";
+    struct stat mst;
+    const bool firstRun = (stat(marker.c_str(), &mst) != 0);
+    if (firstRun) {
+        cfg.setDataMode("baidu_pan");
+        util::logLine("seedBaiduCatalog: migrated to baidu_pan mode");
+    }
+
+    const std::string jsonPath = getCatalogPath();
+    struct stat jst;
+    const std::int64_t jsize = (stat(jsonPath.c_str(), &jst) == 0) ? (std::int64_t)jst.st_size : 0;
+    // First run after upgrade: always re-seed so an old rutracker catalog left
+    // by a previous build is replaced by the Chinese Baidu catalog. Later runs
+    // only seed when the local catalog is empty.
+    if (!firstRun && jsize > 1024) return;
+
+    std::string body;
+    bool ok = false;
+#ifdef __SWITCH__
+    ok = readFileFast("romfs:/catalog_baidu_cn.json", body) && !body.empty();
+#else
+    ok = readFileFast("resources/catalog_baidu_cn.json", body) && !body.empty();
+    if (!ok) ok = readFileFast("../resources/catalog_baidu_cn.json", body) && !body.empty();
+#endif
+    if (!ok) {
+        util::logLine("seedBaiduCatalog: built-in catalog not found");
+        return;
+    }
+
+    if (writeTextFile(jsonPath, body)) {
+        std::error_code ec;
+        std::filesystem::remove(getCatalogBinPath(), ec);
+        std::filesystem::remove(getCatalogEtagPath(), ec);
+        std::filesystem::remove(getCatalogDiffEtagPath(), ec);
+        util::logLine("seedBaiduCatalog: seeded " + jsonPath + " bytes=" + std::to_string(body.size()));
+    }
+    if (firstRun) writeTextFile(marker, "2");
 }
 
 inline std::string readTextFile(const std::string& path) {

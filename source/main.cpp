@@ -687,6 +687,7 @@ int main(int argc, char** argv) {
 
         // Load database games via fast binary cache (or fallback to JSON)
         util::logLine("main: loading catalog cache");
+        seedBaiduCatalogIfNeeded();
         auto loadedGames = loadGamesCached(getCatalogPath(), getCatalogBinPath());
         setCatalogSnapshot(std::move(loadedGames));
         util::logLine("main: initially loaded g_games count=" + std::to_string(getCatalogSnapshot()->size()) + " (path=" + getCatalogPath() + ")");

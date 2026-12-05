@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""飞书「游戏社」多维表格 -> TorrentShopNX 百度网盘版目录 JSON。
+
+用法:
+    python tools/build_baidu_catalog.py                       # 在线拉飞书 + 转换 + 写 resources/catalog_baidu_cn.json
+    python tools/build_baidu_catalog.py --input raw.json       # 用本地已拉取的原始数据转换（离线测试）
+    python tools/build_baidu_catalog.py --check                # 只校验现有 resources/catalog_baidu_cn.json
+
+输出字段与 GameData.hpp 的 SAX 解析器一致:
+    title / size / magnet / topic_id / genre / year / multiplayer / description / cover
+其中 magnet 是百度分享链接（必须带 ?pwd=），topic_id = sha1(完整链接)[:32]。
+
+字段值不得含花括号 '}' —— 目录解析器按 '}' 切分对象，含花括号会截断条目。
+"""
+import argparse
+import hashlib
+import json
+import os
+import random
+import re
+import sys
+import time
+
+SHARE_TOKEN = "shrcnyemBAb80zD6G60O4qrATS2"
+API = "https://rcnveb68nso4.feishu.cn/space/api/bitable/form/external/list_records"
+PAGE_URL = f"https://rcnveb68nso4.feishu.cn/share/base/query/{SHARE_TOKEN}?from=from_parent_docs"
+
+FIELDS = {
+    "fldfl4Uosd": "cn",       # 中文名
+    "fldtRaRSXL": "en",       # 英文名
+    "fldzgtgYyG": "date",     # 发售日期 YYYYMMDD
+    "fldwjCjowp": "genre",    # 游戏类型
+    "fldrZvMIXi": "baidu",    # 百度分享链接
+    "fld0wrpvDZ": "score",    # 评分
+    "fldXOoI46J": "tag",      # 层级标签
+    "fldJ5N37jD": "desc",     # 简介
+    "fldpTuE8nL": "players",  # 人数
+}
+
+# 移植/重制游戏识别（大小写不敏感）。用于标记 genre 的「移植」badge。
+PORT_KEYWORDS = (
+    "移植", "重制", "复刻", "remaster", "remake", "arcade archives",
+    "街机档案", "s-tribute", "s tribute", "neo geo", "neogeo", "port of",
+)
+# tag 字段里明确带「移植」的一律算移植；其余靠关键词。
+MIN_RECORDS = 6000  # 低于此数视为抓取异常，拒绝覆盖已有目录
+
+
+def field_value(fv):
+    if not fv or "value" not in fv:
+        return ""
+    v = fv["value"]
+    if isinstance(v, list):
+        return "".join(str(i.get("text") or i.get("link") or "") for i in v if isinstance(i, dict))
+    return str(v)
+
+
+def fetch_all_records():
+    """匿名分页拉取飞书分享表全量记录。依赖 requests。"""
+    try:
+        import requests
+    except ImportError:
+        sys.exit("缺少 requests：pip install requests")
+
+    sess = requests.Session()
+    sess.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        "Content-Type": "application/json",
+        "Referer": PAGE_URL,
+    })
+    r = sess.get(PAGE_URL, timeout=30)
+    csrf = sess.cookies.get("swp_csrf_token", "")
+    if not csrf:
+        sys.exit("未能获取 swp_csrf_token cookie（飞书分享页结构可能变了）")
+    sess.headers.update({"X-Csrftoken": csrf})
+    print(f"csrf={csrf}", flush=True)
+
+    records = {}
+    offset = 0
+    total = None
+    fails = 0
+    resp = None
+    while True:
+        fresh = sess.cookies.get("_csrf_token") or sess.cookies.get("swp_csrf_token", "")
+        if fresh:
+            sess.headers.update({"X-Csrftoken": fresh})
+        body = {
+            "filter": json.dumps({"conditions": [], "conjunction": "and"}),
+            "shareToken": SHARE_TOKEN,
+            "offset": offset,
+            "limit": 20,
+        }
+        try:
+            resp = sess.post(API, json=body, timeout=30)
+            j = resp.json()
+        except Exception as e:
+            fails += 1
+            status = resp.status_code if resp is not None else "?"
+            print(f"offset={offset} 请求异常: {e}, status={status}, 重试({fails})", flush=True)
+            if fails > 8:
+                sys.exit("连续失败过多，中止")
+            time.sleep(1.5)
+            continue
+        if j.get("code") != 0:
+            fails += 1
+            print(f"offset={offset} 接口错误: {str(j)[:200]}, 重试({fails})", flush=True)
+            if fails > 8:
+                sys.exit("连续失败过多，中止")
+            time.sleep(1.5)
+            continue
+
+        fails = 0
+        d = j["data"]
+        total = d.get("total", total)
+        for rid, x in (d.get("recordMap") or {}).items():
+            records[rid] = {n: field_value(x.get(f)) for f, n in FIELDS.items()}
+        ids = d.get("recordIDs") or []
+        if offset % 500 == 0 or len(records) >= (total or 0):
+            print(f"offset={offset} 累计={len(records)}/{total}", flush=True)
+        if not ids or len(records) >= (total or 0):
+            break
+        offset += 20
+        time.sleep(random.uniform(0.12, 0.28))
+    return list(records.values())
+
+
+def is_port_game(g):
+    blob = " ".join(str(g.get(k) or "") for k in ("cn", "en", "desc", "tag", "genre")).lower()
+    return any(kw in blob for kw in PORT_KEYWORDS)
+
+
+def clean(value):
+    """字段值不得含 '}' 或 '{'，否则解析器会截断条目。"""
+    return str(value).replace("{", "（").replace("}", "）").strip()
+
+
+def build_entry(g):
+    cn = clean(g.get("cn"))
+    en = clean(g.get("en"))
+    if not cn and not en:
+        return None
+    title = f"{cn} ({en})" if cn and en and en != cn else (cn or en)
+
+    url = clean(g.get("baidu"))
+    if not url.startswith("http"):
+        return None
+    if "?" not in url:
+        # 百度分享链接必须带提取码参数，解析器靠 ?pwd= 提取
+        return None
+
+    date = clean(g.get("date"))
+    genre_raw = clean(g.get("genre"))
+    score = clean(g.get("score"))
+    tag = clean(g.get("tag"))
+    desc = clean(g.get("desc"))
+    players = clean(g.get("players"))
+
+    # genre：保留原始中文类型作为 badge；移植游戏追加「移植」badge
+    genre_parts = [x for x in (genre_raw,) if x]
+    port = is_port_game(g)
+    if port:
+        genre_parts.append("移植")
+    genre = ",".join(genre_parts)
+
+    # year：从 YYYYMMDD 取前 4 位
+    year = date[:4] if re.match(r"^\d{8}", date) else ""
+
+    # description：把飞书全部元信息压成一行，避免花括号
+    meta = []
+    if genre_raw:
+        meta.append(genre_raw)
+    if score:
+        meta.append(f"评分 {score}")
+    if tag:
+        meta.append(tag)
+    if players:
+        meta.append(players)
+    prefix = f"发售: {date} | " if date else ""
+    description = prefix + " | ".join(meta)
+    if port:
+        description = "【移植】" + description
+    if desc:
+        description += " | " + desc
+
+    return {
+        "title": title,
+        "size": "",
+        "magnet": url,
+        "topic_id": hashlib.sha1(url.encode("utf-8")).hexdigest()[:32],
+        "genre": genre,
+        "year": year,
+        "multiplayer": players,
+        "description": description,
+        "cover": "",
+    }
+
+
+def convert(records):
+    entries, seen_urls = [], set()
+    skipped_no_title = skipped_bad_url = skipped_dup = 0
+    port_count = 0
+    for g in records:
+        e = build_entry(g)
+        if e is None:
+            if not (g.get("baidu") or "").startswith("http"):
+                skipped_bad_url += 1
+            else:
+                skipped_no_title += 1
+            continue
+        key = e["magnet"]
+        if key in seen_urls:
+            skipped_dup += 1
+            continue
+        seen_urls.add(key)
+        if "移植" in e["genre"]:
+            port_count += 1
+        entries.append(e)
+    return entries, {
+        "input": len(records), "output": len(entries),
+        "skipped_no_title": skipped_no_title, "skipped_bad_url": skipped_bad_url,
+        "skipped_dup": skipped_dup, "port_marked": port_count,
+    }
+
+
+def write_catalog(entries, out_path):
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+    tmp = out_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("[\n" + ",\n".join(
+            json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in entries
+        ) + "\n]\n")
+    os.replace(tmp, out_path)
+    # 回读校验
+    with open(out_path, encoding="utf-8") as f:
+        check = json.load(f)
+    assert len(check) == len(entries), "回读条数不一致"
+    for e in check:
+        assert all("{" not in str(v) and "}" not in str(v) for v in e.values()), "花括号泄漏"
+    return os.path.getsize(out_path)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--input", help="本地原始数据 JSON（不传则在线拉飞书）")
+    ap.add_argument("--output", default="resources/catalog_baidu_cn.json")
+    ap.add_argument("--check", action="store_true", help="只校验现有目录文件")
+    args = ap.parse_args()
+
+    if args.check:
+        with open(args.output, encoding="utf-8") as f:
+            entries = json.load(f)
+        assert isinstance(entries, list) and entries, "目录为空"
+        assert all(e.get("title") and e.get("magnet", "").startswith("http") for e in entries), "字段缺失"
+        assert all("{" not in str(v) and "}" not in str(v) for e in entries for v in e.values()), "花括号泄漏"
+        print(f"校验通过: {len(entries)} 条, {os.path.getsize(args.output)/1024/1024:.2f} MB")
+        return
+
+    records = json.load(open(args.input, encoding="utf-8")) if args.input else fetch_all_records()
+    if len(records) < MIN_RECORDS:
+        sys.exit(f"飞书数据仅 {len(records)} 条（阈值 {MIN_RECORDS}），拒绝生成以防清空目录")
+
+    entries, stats = convert(records)
+    if len(entries) < MIN_RECORDS:
+        sys.exit(f"转换后仅 {len(entries)} 条（阈值 {MIN_RECORDS}），拒绝写入")
+
+    size = write_catalog(entries, args.output)
+    print(f"统计: {json.dumps(stats, ensure_ascii=False)}")
+    print(f"输出 {len(entries)} 条 -> {args.output} ({size/1024/1024:.2f} MB)")
+
+
+if __name__ == "__main__":
+    main()

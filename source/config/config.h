@@ -40,6 +40,10 @@ public:
     static constexpr const char* DEFAULT_CATALOG_URL_ZH_HANS = "https://raw.githubusercontent.com/Langegen/switch-game-collection/refs/heads/main/ZH_Hans_catalog.json";
     static constexpr const char* DEFAULT_CATALOG_URL = DEFAULT_CATALOG_URL_RU;
     static constexpr const char* LEGACY_CATALOG_URL = "https://raw.githubusercontent.com/Langegen/switch-games/refs/heads/main/switch_games.json";
+    // Baidu edition: our hosted Chinese catalog (Baidu share links), synced from
+    // the Feishu "游戏社" sheet. Online updates must never replace it with the
+    // upstream rutracker catalog, so baidu_pan mode defaults to this URL.
+    static constexpr const char* BAIDU_CATALOG_URL = "https://raw.githubusercontent.com/Zlmetal/TorrentShopNX/refs/heads/feature/baidu-pan-backend/resources/catalog_baidu_cn.json";
 
     std::string getCatalogSourceUrl() const;
     std::string getEffectiveCatalogSourceUrl() const;
