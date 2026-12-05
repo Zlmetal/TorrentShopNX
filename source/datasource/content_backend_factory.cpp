@@ -2,6 +2,7 @@
 
 #include "external_torrserver_backend.h"
 #include "custom_engine_backend.h"
+#include "baidu_pan_backend.h"
 
 namespace datasource {
 
@@ -30,6 +31,8 @@ std::unique_ptr<IContentBackend> create_backend(BackendType type, const BackendC
             return nullptr;  // legacy backend removed
         case BackendType::CustomEngine:
             return std::make_unique<CustomEngineBackend>(cfg);
+        case BackendType::BaiduPan:
+            return std::make_unique<BaiduPanBackend>(cfg);
     }
     return nullptr;
 }

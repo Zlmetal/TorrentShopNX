@@ -683,6 +683,7 @@
         "data_mode": "Letöltési mód",
         "mode_torrserver": "Távoli TorrServer",
         "mode_engine": "Beépített torrentmotor",
+        "mode_baidu": "Baidu Pan",
         "mode_changed": "Letöltési mód megváltozott",
         "remote_url": "TorrServer URL",
         "remote_url_hint": "Add meg a távoli TorrServer címét",

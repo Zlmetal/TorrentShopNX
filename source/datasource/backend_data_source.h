@@ -52,6 +52,7 @@ private:
     uint64_t total_size_ = 0;
     bool opened_ = false;
     bool scheduler_enabled_ = true;
+    bool baidu_mode_ = false;   // set when torrent context is a Baidu share URL
 };
 
 } // namespace datasource

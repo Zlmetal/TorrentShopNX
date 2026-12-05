@@ -683,6 +683,7 @@
         "data_mode": "Chế độ hoạt động",
         "mode_torrserver": "TorrServer từ xa",
         "mode_engine": "Engine tích hợp",
+        "mode_baidu": "Baidu Pan",
         "mode_changed": "Đã đổi chế độ tải xuống",
         "remote_url": "URL TorrServer",
         "remote_url_hint": "Nhập địa chỉ TorrServer từ xa",

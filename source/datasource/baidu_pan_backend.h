@@ -1,0 +1,128 @@
+#pragma once
+
+#include "i_content_backend.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <future>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace datasource {
+
+/// A single entry listed from a Baidu share (before transfer).
+struct BaiduShareFile {
+    std::string path;   // path inside the share (or file name)
+    uint64_t size = 0;  // bytes (0 for directories)
+    bool is_dir = false;
+};
+
+/// Content backend that turns a Baidu Pan share link into a set of direct
+/// download URLs, then serves synchronous Range reads against them.
+///
+/// The HTTP pipeline is a C++ port of tools/baidu_pipeline.py:
+///   verify(POST) -> share page (BDCLND only) -> PCS mkdir ->
+///   share/transfer (BDUSS + BDCLND) -> api/list poll/recurse ->
+///   pcs locatedownload (UA pan.baidu.com) -> direct URLs.
+///
+/// Reads are served from a bounded 4 MB block cache fed by up to 8 concurrent
+/// prefetch workers. Each direct URL has its own mutex so two requests never
+/// run on the same URL at once (the demo observed 403 on concurrent reuse).
+///
+/// Credentials are read from TSNX_BASE_DIR "/data/baidu_creds.json" and are
+/// never written to logs or status.detail.
+class BaiduPanBackend : public IContentBackend {
+public:
+    explicit BaiduPanBackend(const BackendConfig& cfg);
+
+    bool open(const ContentRequest& request) override;
+    bool prebuffer(std::int64_t offset, std::int64_t size) override;
+    std::int64_t read(std::int64_t offset, void* buffer, std::int64_t size) override;
+    BackendStatus status() const override;
+    bool isAvailable() const override;
+    void setCancelFlag(const std::atomic<bool>* flag) override;
+    BackendType type() const override { return BackendType::BaiduPan; }
+    void close() override;
+    int downloadSpeedKBps() const override;
+    ReadFailureKind lastReadFailure() const override;
+    bool shouldFallbackOnReadFailure() const override;
+
+    /// True when `url` looks like https://pan.baidu.com/s/1<surl>.
+    static bool isBaiduShareUrl(const std::string& url);
+
+    /// Deterministic 40-hex-digit hash derived from the share URL, so callers
+    /// that require a non-empty info hash can use it as a synthetic key.
+    static std::string makeSyntheticHash(const std::string& share_url);
+
+    /// Extract the ?pwd=... value from a share URL; empty string if absent.
+    static std::string extractPwd(const std::string& url);
+
+    /// List a share's entries WITHOUT transferring/downloading anything.
+    /// Only verify(POST) + share-page file_list parsing are performed.
+    /// `err` receives a human-readable error (never contains credentials).
+    static bool listShareFiles(const std::string& share_url,
+                               std::vector<BaiduShareFile>& out_files,
+                               std::string& err);
+
+    // A file collected from the share after transfer. Public because the
+    // file_list recursion helper (translation-unit local) fills this type.
+    struct RemoteFile {
+        std::string path;
+        std::string name;
+        uint64_t size = 0;
+    };
+
+private:
+    static constexpr int64_t kBlockSize = 4 * 1024 * 1024;
+    static constexpr size_t kPrefetchWindow = 8;
+
+    BackendConfig cfg_;
+    mutable std::mutex mutex_;
+    BackendStatus status_;
+    bool opened_ = false;
+
+    std::vector<std::string> urls_;      // direct download URLs from locatedownload
+    std::vector<std::unique_ptr<std::mutex>> url_mutexes_;  // one lock per URL
+    std::vector<RemoteFile> files_;      // files collected after transfer
+    std::string target_path_;            // remote path of the selected file
+    uint64_t total_size_ = 0;
+    std::string bduss_;                  // kept in memory only, never logged
+    std::string tmpdir_;                 // temp folder created on the drive
+    void* curl_handle_ = nullptr;        // CURL* stored opaque (no curl header needed here)
+
+    std::atomic<const std::atomic<bool>*> cancel_flag_{nullptr};
+    ReadFailureKind last_failure_ = ReadFailureKind::None;
+    std::atomic<int> speed_kbps_{-1};
+
+    // Bounded prefetch window (guarded by mutex_ / cache_cv_).
+    std::map<uint64_t, std::vector<char>> cache_;
+    std::set<uint64_t> in_flight_;
+    uint64_t next_prefetch_ = 0;
+    std::vector<std::future<void>> prefetches_;
+    std::condition_variable cache_cv_;
+    std::atomic<bool> prefetch_stop_{false};
+
+    bool isCancelled() const;
+
+    /// Fetch one aligned 4 MB block over HTTP into `out` (retries included).
+    bool fetchBlock(uint64_t block_index, std::vector<char>& out);
+
+    /// Return a block from cache, fetching it synchronously if needed.
+    bool ensureBlock(uint64_t block_index, std::vector<char>& out);
+
+    /// Launch up to kPrefetchWindow async fetches starting at `from_block`.
+    void schedulePrefetch(uint64_t from_block);
+
+    /// Drop finished futures so the vector stays bounded.
+    void reapPrefetches();
+
+    /// Drop cached blocks strictly older than `keep_from_block`.
+    void evictBefore(uint64_t keep_from_block);
+};
+
+} // namespace datasource

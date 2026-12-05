@@ -686,6 +686,7 @@
         "data_mode": "Operation Mode",
         "mode_torrserver": "Remote TorrServer",
         "mode_engine": "Internal Engine",
+        "mode_baidu": "Baidu Pan",
         "mode_changed": "Download mode changed",
         "remote_url": "TorrServer URL",
         "remote_url_hint": "Enter remote TorrServer address",

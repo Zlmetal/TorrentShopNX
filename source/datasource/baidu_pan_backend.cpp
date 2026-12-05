@@ -1,0 +1,1324 @@
+#include "baidu_pan_backend.h"
+#include "../utils/log.h"
+#include "../utils/app_paths.h"
+
+#include <borealis/extern/nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#if __has_include(<curl/curl.h>)
+#define TSNX_BAIDU_HAVE_CURL 1
+#include <curl/curl.h>
+#else
+#define TSNX_BAIDU_HAVE_CURL 0
+#endif
+
+namespace datasource {
+namespace {
+
+using json = nlohmann::json;
+using Params = std::vector<std::pair<std::string, std::string>>;
+
+// ---------------------------------------------------------------- constants
+// Verbatim from tools/baidu_pipeline.py — keep every value in sync.
+const char* const BROWSER_UA =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const char* const LOCATE_UA = "pan.baidu.com";
+const char* const DL_UA =
+    "netdisk;P2SP;3.0.0.8;netdisk;11.12.3;ANG-AN00;android-android;10.0;"
+    "JSbridge4.4.0;jointBridge;1.1.0;";
+const char* const DEV = "34BC1A38C787A4453CC5FEA538429213|0";
+
+std::string lowerCopy(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return s;
+}
+
+std::string trimCopy(std::string s) {
+    size_t b = 0;
+    while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    size_t e = s.size();
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
+
+// urllib.parse.urlencode equivalent (quote_plus, safe=''): unreserved stay,
+// space becomes '+', everything else becomes %XX with uppercase hex.
+std::string urlEncode(const std::string& value) {
+    static const char* HEX = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(value.size());
+    for (unsigned char c : value) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else if (c == ' ') {
+            out.push_back('+');
+        } else {
+            out.push_back('%');
+            out.push_back(HEX[c >> 4]);
+            out.push_back(HEX[c & 0xF]);
+        }
+    }
+    return out;
+}
+
+std::string buildQuery(const Params& params) {
+    std::string q;
+    for (size_t i = 0; i < params.size(); ++i) {
+        if (i) q.push_back('&');
+        q += urlEncode(params[i].first);
+        q.push_back('=');
+        q += urlEncode(params[i].second);
+    }
+    return q;
+}
+
+std::string appendParams(const std::string& url, const Params& params) {
+    if (params.empty()) return url;
+    const std::string q = buildQuery(params);
+    if (q.empty()) return url;
+    return url + (url.find('?') == std::string::npos ? "?" : "&") + q;
+}
+
+int64_t nowMillis() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+int64_t nowSeconds() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+std::string randomHex(size_t bytes) {
+    static const char* HEX = "0123456789abcdef";
+    std::random_device rd;
+    std::string out;
+    out.reserve(bytes * 2);
+    for (size_t i = 0; i < bytes; ++i) {
+        const unsigned int b = rd() & 0xFFu;
+        out.push_back(HEX[b >> 4]);
+        out.push_back(HEX[b & 0xF]);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- SHA-1
+// Compact SHA-1 for makeSyntheticHash (deterministic 40-hex digest).
+struct Sha1 {
+    uint32_t h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
+    uint8_t block[64] = {0};
+    size_t blockLen = 0;
+    uint64_t total = 0;
+
+    static uint32_t rotl(uint32_t v, int n) { return (v << n) | (v >> (32 - n)); }
+
+    void transform() {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (uint32_t(block[i * 4]) << 24) | (uint32_t(block[i * 4 + 1]) << 16) |
+                   (uint32_t(block[i * 4 + 2]) << 8) | uint32_t(block[i * 4 + 3]);
+        }
+        for (int i = 16; i < 80; ++i) {
+            w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; ++i) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            const uint32_t temp = rotl(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = rotl(b, 30); b = a; a = temp;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+    }
+
+    void update(const std::string& data) {
+        for (unsigned char c : data) {
+            block[blockLen++] = c;
+            ++total;
+            if (blockLen == 64) { transform(); blockLen = 0; }
+        }
+    }
+
+    std::string hex() {
+        const uint64_t bitLen = total * 8;
+        block[blockLen++] = 0x80;
+        if (blockLen > 56) {
+            while (blockLen < 64) block[blockLen++] = 0;
+            transform();
+            blockLen = 0;
+        }
+        while (blockLen < 56) block[blockLen++] = 0;
+        for (int i = 7; i >= 0; --i) block[blockLen++] = uint8_t(bitLen >> (i * 8));
+        transform();
+        static const char* HEX = "0123456789abcdef";
+        std::string out;
+        out.reserve(40);
+        for (uint32_t v : h) {
+            for (int i = 3; i >= 0; --i) {
+                const uint8_t byte = uint8_t(v >> (i * 8));
+                out.push_back(HEX[byte >> 4]);
+                out.push_back(HEX[byte & 0xF]);
+            }
+        }
+        return out;
+    }
+};
+
+std::string sha1Hex(const std::string& s) {
+    Sha1 sha;
+    sha.update(s);
+    return sha.hex();
+}
+
+// ---------------------------------------------------------------- URL helpers
+std::string surlFrom(const std::string& url) {
+    const std::string key = "pan.baidu.com/s/1";
+    const size_t p = url.find(key);
+    if (p == std::string::npos) return "";
+    size_t i = p + key.size();
+    const size_t start = i;
+    while (i < url.size()) {
+        const unsigned char c = static_cast<unsigned char>(url[i]);
+        if (std::isalnum(c) || c == '_' || c == '-') { ++i; continue; }
+        break;
+    }
+    return (i > start) ? url.substr(start, i - start) : "";
+}
+
+std::string digitsAfter(const std::string& hay, const std::string& key) {
+    const size_t p = hay.find(key);
+    if (p == std::string::npos) return "";
+    size_t i = p + key.size();
+    const size_t start = i;
+    while (i < hay.size() && std::isdigit(static_cast<unsigned char>(hay[i]))) ++i;
+    return (i > start) ? hay.substr(start, i - start) : "";
+}
+
+// Port of parse_file_list(): find 'file_list":[' then bracket-match.
+std::string extractFileListJson(const std::string& html) {
+    const std::string needle = "file_list\":[";
+    const size_t start = html.find(needle);
+    if (start == std::string::npos) return "";
+    const size_t s = start + (needle.size() - 1);  // point at '['
+    int level = 0;
+    for (size_t i = s; i < html.size(); ++i) {
+        if (html[i] == '[') ++level;
+        else if (html[i] == ']') {
+            --level;
+            if (level == 0) return html.substr(s, i - s + 1);
+        }
+    }
+    return "";
+}
+
+// ---------------------------------------------------------------- credentials
+bool loadBaiduCreds(std::map<std::string, std::string>& cookies,
+                    std::string& bduss, std::string& err) {
+    const std::string path = std::string(TSNX_BASE_DIR) + "/data/baidu_creds.json";
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        err = "cannot open credential file: " + path;
+        return false;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    json d;
+    try {
+        d = json::parse(text);
+    } catch (const std::exception&) {
+        err = "credential file is not valid JSON";
+        return false;
+    }
+    if (!d.is_object()) {
+        err = "credential file root is not an object";
+        return false;
+    }
+    const json jar = d.value("cookies", json::object());
+    const char* keys[] = {"BDUSS", "STOKEN", "PTOKEN", "BAIDUID"};
+    for (const char* key : keys) {
+        std::string v;
+        if (jar.is_object() && jar.contains(key) && jar[key].is_string()) v = jar[key].get<std::string>();
+        if (v.empty()) {
+            const std::string lower = lowerCopy(key);
+            if (d.contains(lower) && d[lower].is_string()) v = d[lower].get<std::string>();
+        }
+        if (v.empty() && d.contains(key) && d[key].is_string()) v = d[key].get<std::string>();
+        if (!v.empty()) cookies[key] = v;
+    }
+    const auto it = cookies.find("BDUSS");
+    bduss = (it != cookies.end()) ? it->second : std::string();
+    if (bduss.empty()) {
+        err = "credential file has no BDUSS";
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- HTTP client
+struct HttpResponse {
+    std::string body;
+    long httpCode = 0;
+    bool is206 = false;
+    std::string contentRange;
+};
+
+#if TSNX_BAIDU_HAVE_CURL
+struct CurlRespCtx {
+    std::string body;
+    long httpCode = 0;
+    bool is206 = false;
+    std::string contentRange;
+    std::map<std::string, std::string> absorbed;
+};
+
+static size_t baiduWriteCb(void* ptr, size_t size, size_t nmemb, void* userdata) {
+    auto* ctx = static_cast<CurlRespCtx*>(userdata);
+    const size_t n = size * nmemb;
+    ctx->body.append(static_cast<const char*>(ptr), n);
+    return n;
+}
+
+static size_t baiduHeaderCb(void* ptr, size_t size, size_t nmemb, void* userdata) {
+    auto* ctx = static_cast<CurlRespCtx*>(userdata);
+    std::string line(static_cast<const char*>(ptr), size * nmemb);
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+    const std::string low = lowerCopy(line);
+
+    if (low.rfind("http/", 0) == 0) {
+        std::istringstream iss(line);
+        std::string proto;
+        long code = 0;
+        if (iss >> proto >> code) ctx->httpCode = code;
+    }
+    if (low.rfind("set-cookie:", 0) == 0) {
+        std::string pair = trimCopy(line.substr(11));
+        const size_t semi = pair.find(';');
+        if (semi != std::string::npos) pair = pair.substr(0, semi);
+        pair = trimCopy(pair);
+        const size_t eq = pair.find('=');
+        if (eq != std::string::npos) {
+            const std::string k = trimCopy(pair.substr(0, eq));
+            const std::string v = trimCopy(pair.substr(eq + 1));
+            if (!k.empty()) ctx->absorbed[k] = v;
+        }
+    }
+    if (low.rfind("content-range:", 0) == 0) {
+        ctx->contentRange = trimCopy(line.substr(std::string("content-range:").size()));
+    }
+    if (ctx->httpCode == 206) ctx->is206 = true;
+    return size * nmemb;
+}
+
+static int baiduXferInfoCb(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    if (g_appExiting.load()) return 1;
+    if (clientp) {
+        auto* flag = static_cast<const std::atomic<bool>*>(clientp);
+        if (flag->load()) return 1;
+    }
+    return 0;
+}
+
+class BaiduHttp {
+public:
+    explicit BaiduHttp(CURL* curl) : curl_(curl) {}
+
+    std::map<std::string, std::string> cookies;
+
+    // request(): GET when form==nullptr, otherwise application/x-www-form-urlencoded POST.
+    // cookieOverride empty => send whole jar; otherwise send the exact string.
+    bool request(const std::string& url,
+                 const Params& params,
+                 const Params* form,
+                 const std::string& ua,
+                 const std::string& cookieOverride,
+                 const Params& extraHeaders,
+                 int timeoutSec,
+                 const std::atomic<bool>* cancel,
+                 HttpResponse& out,
+                 std::string& err) {
+        if (!curl_) { err = "libcurl handle unavailable"; return false; }
+        const std::string full = appendParams(url, params);
+
+        std::string body;
+        if (form) body = buildQuery(*form);
+
+        std::string cookieHeader = cookieOverride;
+        if (cookieHeader.empty()) {
+            for (const auto& kv : cookies) {
+                if (!cookieHeader.empty()) cookieHeader += "; ";
+                cookieHeader += kv.first + "=" + kv.second;
+            }
+        }
+
+        curl_slist* headers = nullptr;
+        const std::string uaHdr = "User-Agent: " + ua;
+        const std::string cookieHdr = "Cookie: " + cookieHeader;
+        headers = curl_slist_append(headers, uaHdr.c_str());
+        headers = curl_slist_append(headers, cookieHdr.c_str());
+        headers = curl_slist_append(headers, "Accept-Encoding: identity");
+        headers = curl_slist_append(headers, "Referer: https://pan.baidu.com/disk/home");
+        for (const auto& h : extraHeaders) {
+            headers = curl_slist_append(headers, (h.first + ": " + h.second).c_str());
+        }
+        if (form) headers = curl_slist_append(headers, "Content-Type: application/x-www-form-urlencoded");
+
+        CurlRespCtx ctx;
+        curl_easy_reset(curl_);
+        curl_easy_setopt(curl_, CURLOPT_URL, full.c_str());
+        curl_easy_setopt(curl_, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, baiduWriteCb);
+        curl_easy_setopt(curl_, CURLOPT_WRITEDATA, &ctx);
+        curl_easy_setopt(curl_, CURLOPT_HEADERFUNCTION, baiduHeaderCb);
+        curl_easy_setopt(curl_, CURLOPT_HEADERDATA, &ctx);
+        curl_easy_setopt(curl_, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl_, CURLOPT_TIMEOUT, static_cast<long>(timeoutSec));
+        curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, static_cast<long>(std::min(timeoutSec, 10)));
+        curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl_, CURLOPT_HTTP_CONTENT_DECODING, 0L);
+        curl_easy_setopt(curl_, CURLOPT_BUFFERSIZE, 256L * 1024L);
+        curl_easy_setopt(curl_, CURLOPT_TCP_NODELAY, 1L);
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYHOST, 0L);
+        curl_easy_setopt(curl_, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl_, CURLOPT_XFERINFOFUNCTION, baiduXferInfoCb);
+        curl_easy_setopt(curl_, CURLOPT_XFERINFODATA, const_cast<void*>(static_cast<const void*>(cancel)));
+        if (form) {
+            curl_easy_setopt(curl_, CURLOPT_POST, 1L);
+            curl_easy_setopt(curl_, CURLOPT_POSTFIELDS, body.c_str());
+            curl_easy_setopt(curl_, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+        }
+
+        const CURLcode res = curl_easy_perform(curl_);
+        if (res == CURLE_ABORTED_BY_CALLBACK || (cancel && cancel->load()) || g_appExiting.load()) {
+            curl_slist_free_all(headers);
+            err = "cancelled";
+            return false;
+        }
+        if (res != CURLE_OK) {
+            curl_slist_free_all(headers);
+            err = std::string("HTTP request failed: ") + curl_easy_strerror(res);
+            return false;
+        }
+        for (const auto& kv : ctx.absorbed) cookies[kv.first] = kv.second;
+        curl_slist_free_all(headers);
+
+        out.body = std::move(ctx.body);
+        out.httpCode = ctx.httpCode;
+        out.is206 = ctx.is206;
+        out.contentRange = std::move(ctx.contentRange);
+        if (out.httpCode >= 400) {
+            err = "HTTP " + std::to_string(out.httpCode);
+            return false;
+        }
+        return true;
+    }
+
+    bool jsonRequest(const std::string& url, const Params& params, const Params* form,
+                     const std::string& ua, const std::string& cookieOverride,
+                     const Params& extraHeaders, int timeoutSec,
+                     const std::atomic<bool>* cancel, json& out, std::string& err) {
+        HttpResponse resp;
+        if (!request(url, params, form, ua, cookieOverride, extraHeaders,
+                     timeoutSec, cancel, resp, err)) return false;
+        try {
+            out = json::parse(resp.body);
+        } catch (const std::exception&) {
+            err = "endpoint returned non-JSON";
+            return false;
+        }
+        return true;
+    }
+
+private:
+    CURL* curl_ = nullptr;
+};
+
+static json::array_t fsIdList(const json& fileList) {
+    json::array_t ids = json::array();
+    if (fileList.is_array()) {
+        for (const auto& f : fileList) {
+            if (f.contains("fs_id")) ids.push_back(f["fs_id"]);
+        }
+    }
+    return ids;
+}
+
+static int jsonErrno(const json& j) {
+    if (!j.is_object() || !j.contains("errno")) return 0;
+    const auto& e = j["errno"];
+    if (e.is_number_integer()) return e.get<int>();
+    if (e.is_string()) return std::atoi(e.get<std::string>().c_str());
+    return 0;
+}
+
+// recursive api/list walker (Port of list_tree()).
+static bool listTree(BaiduHttp& http, const std::string& dir, int depth,
+                     std::vector<BaiduPanBackend::RemoteFile>& out, std::string& err,
+                     const std::atomic<bool>* cancel) {
+    if (depth > 8) return true;
+    json listing;
+    Params base = {{"channel", "chunlei"}, {"web", "1"}, {"clienttype", "0"}};
+    base.push_back({"dir", dir});
+    base.push_back({"order", "name"});
+    base.push_back({"start", "0"});
+    base.push_back({"num", "1000"});
+    if (!http.jsonRequest("https://pan.baidu.com/api/list", base, nullptr,
+                          BROWSER_UA, "", {}, 45, cancel, listing, err)) return false;
+    const int e = jsonErrno(listing);
+    if (e != 0) {
+        err = "api/list errno=" + std::to_string(e);
+        return false;
+    }
+    if (!listing.contains("list") || !listing["list"].is_array()) return true;
+    for (const auto& entry : listing["list"]) {
+        if (cancel && cancel->load()) return false;
+        const std::string path = entry.value("path", "");
+        const std::string isdir = entry.value("isdir", "0");
+        if (isdir == "1") {
+            if (!listTree(http, path, depth + 1, out, err, cancel)) return false;
+        } else {
+            BaiduPanBackend::RemoteFile f;
+            f.path = path;
+            f.name = entry.value("server_filename", "");
+            f.size = static_cast<uint64_t>(std::strtoull(entry.value("size", "0").c_str(), nullptr, 10));
+            out.push_back(std::move(f));
+        }
+    }
+    return true;
+}
+
+// Range read of an arbitrary [start,end] block; used by fetchBlock().
+struct BlockFetchResult {
+    bool ok = false;
+    std::vector<char> data;
+    std::string err;
+    ReadFailureKind failure = ReadFailureKind::Other;
+};
+
+static BlockFetchResult downloadRange(const std::string& url,
+                                      uint64_t start, uint64_t end,
+                                      int retryCount, int timeoutSec,
+                                      const std::atomic<bool>* cancel) {
+    BlockFetchResult result;
+    if (retryCount < 1) retryCount = 1;
+    const std::string expectedRange = "bytes=" + std::to_string(start) + "-" + std::to_string(end);
+
+    for (int attempt = 0; attempt < retryCount; ++attempt) {
+        if ((cancel && cancel->load()) || g_appExiting.load()) {
+            result.failure = ReadFailureKind::None;
+            return result;
+        }
+
+        CURL* curl = curl_easy_init();
+        if (!curl) {
+            result.err = "cannot init libcurl";
+            return result;
+        }
+
+        const std::string rangeHdr = "Range: " + expectedRange;
+        curl_slist* headers = nullptr;
+        headers = curl_slist_append(headers, rangeHdr.c_str());
+        headers = curl_slist_append(headers, (std::string("User-Agent: ") + DL_UA).c_str());
+        headers = curl_slist_append(headers, "Accept-Encoding: identity");
+        headers = curl_slist_append(headers, "Connection: keep-alive");
+
+        struct LocalCtx {
+            std::vector<char>* out;
+            bool overflow = false;
+        } ctx{&result.data};
+        ctx.out->clear();
+
+        struct RangeCtx {
+            bool got206 = false;
+            std::string contentRange;
+        } rc;
+
+        auto writeCb = [](void* ptr, size_t sz, size_t nmemb, void* ud) -> size_t {
+            auto* c = static_cast<LocalCtx*>(ud);
+            const size_t n = sz * nmemb;
+            try {
+                c->out->insert(c->out->end(), static_cast<const char*>(ptr),
+                               static_cast<const char*>(ptr) + n);
+            } catch (const std::bad_alloc&) {
+                c->overflow = true;
+                return 0;
+            }
+            return n;
+        };
+        auto headerCb = [](void* ptr, size_t sz, size_t nmemb, void* ud) -> size_t {
+            auto* c = static_cast<RangeCtx*>(ud);
+            std::string line(static_cast<const char*>(ptr), sz * nmemb);
+            const std::string low = lowerCopy(line);
+            if (low.rfind("http/", 0) == 0 && low.find(" 206") != std::string::npos) c->got206 = true;
+            if (low.rfind("content-range:", 0) == 0) {
+                c->contentRange = trimCopy(line.substr(std::string("content-range:").size()));
+            }
+            return sz * nmemb;
+        };
+
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerCb);
+        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &rc);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        // demo fetch_range() uses timeout=90 for byte ranges.
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 90L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, static_cast<long>(std::min(timeoutSec, 10)));
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_HTTP_CONTENT_DECODING, 0L);
+        curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 256L * 1024L);
+        curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
+        curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+        curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 10L);
+        curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 5L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, baiduXferInfoCb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<void*>(static_cast<const void*>(cancel)));
+
+        const CURLcode res = curl_easy_perform(curl);
+        long httpCode = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+
+        if (res == CURLE_ABORTED_BY_CALLBACK || (cancel && cancel->load()) || g_appExiting.load()) {
+            result.failure = ReadFailureKind::None;
+            return result;
+        }
+        if (res == CURLE_OPERATION_TIMEDOUT) result.failure = ReadFailureKind::Timeout;
+        else if (httpCode == 404) result.failure = ReadFailureKind::NotFound404;
+        else if (res == CURLE_COULDNT_CONNECT || res == CURLE_COULDNT_RESOLVE_HOST) result.failure = ReadFailureKind::NoResponse;
+        else if (res != CURLE_OK) result.failure = ReadFailureKind::Other;
+
+        if (res == CURLE_OK && httpCode == 206 && rc.got206 &&
+            rc.contentRange.find(expectedRange) != std::string::npos &&
+            !ctx.overflow && result.data.size() == static_cast<size_t>(end - start + 1)) {
+            result.ok = true;
+            result.failure = ReadFailureKind::None;
+            return result;
+        }
+        result.err = "range request returned HTTP " + std::to_string(httpCode) +
+                     " (expected 206 with matching Content-Range)";
+        result.data.clear();
+        if (attempt + 1 < retryCount) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+    }
+    return result;
+}
+
+#endif // TSNX_BAIDU_HAVE_CURL
+
+} // namespace
+
+// ================================================================= BaiduPanBackend
+BaiduPanBackend::BaiduPanBackend(const BackendConfig& cfg) : cfg_(cfg) {
+    status_.state = StreamState::Idle;
+}
+
+bool BaiduPanBackend::isBaiduShareUrl(const std::string& url) {
+    return !surlFrom(url).empty();
+}
+
+std::string BaiduPanBackend::makeSyntheticHash(const std::string& share_url) {
+    return sha1Hex(share_url);
+}
+
+std::string BaiduPanBackend::extractPwd(const std::string& url) {
+    for (const std::string key : {"?pwd=", "&pwd="}) {
+        const size_t p = url.find(key);
+        if (p == std::string::npos) continue;
+        size_t i = p + key.size();
+        const size_t start = i;
+        while (i < url.size()) {
+            const unsigned char c = static_cast<unsigned char>(url[i]);
+            if (std::isalnum(c) || c == '_' || c == '-') { ++i; continue; }
+            break;
+        }
+        if (i > start) return url.substr(start, i - start);
+    }
+    return "";
+}
+
+bool BaiduPanBackend::isCancelled() const {
+    if (g_appExiting.load() || prefetch_stop_.load()) return true;
+    const std::atomic<bool>* flag = cancel_flag_.load(std::memory_order_acquire);
+    return flag && flag->load();
+}
+
+void BaiduPanBackend::reapPrefetches() {
+    for (auto it = prefetches_.begin(); it != prefetches_.end();) {
+        if (it->wait_for(std::chrono::seconds(0)) == std::future_status::ready) it = prefetches_.erase(it);
+        else ++it;
+    }
+}
+
+void BaiduPanBackend::evictBefore(uint64_t keep_from_block) {
+    for (auto it = cache_.begin(); it != cache_.end();) {
+        if (it->first < keep_from_block) it = cache_.erase(it);
+        else break;
+    }
+}
+
+bool BaiduPanBackend::fetchBlock(uint64_t blockIndex, std::vector<char>& out) {
+#if !TSNX_BAIDU_HAVE_CURL
+    (void)blockIndex; (void)out;
+    return false;
+#else
+    std::string url;
+    std::mutex* urlMutex = nullptr;
+    const std::atomic<bool>* cancel = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (!opened_ || urls_.empty()) return false;
+        const size_t idx = static_cast<size_t>(blockIndex % urls_.size());
+        url = urls_[idx];
+        urlMutex = url_mutexes_[idx].get();
+        cancel = cancel_flag_.load(std::memory_order_acquire);
+    }
+    if (isCancelled() || (cancel && cancel->load())) return false;
+
+    // One request at a time per direct URL (concurrent reuse => HTTP 403).
+    std::lock_guard<std::mutex> urlLock(*urlMutex);
+    if (isCancelled()) return false;
+
+    const uint64_t start = blockIndex * static_cast<uint64_t>(kBlockSize);
+    uint64_t end = start + static_cast<uint64_t>(kBlockSize) - 1;
+    if (total_size_ > 0 && end >= total_size_) end = total_size_ - 1;
+    if (end < start) return false;
+
+    BlockFetchResult r = downloadRange(url, start, end, cfg_.retry_count,
+                                       cfg_.timeout_sec, cancel);
+    if (!r.ok) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (r.failure != ReadFailureKind::None) last_failure_ = r.failure;
+        return false;
+    }
+    out = std::move(r.data);
+
+    const double elapsed = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    (void)elapsed;
+    return true;
+#endif
+}
+
+bool BaiduPanBackend::ensureBlock(uint64_t blockIndex, std::vector<char>& out) {
+    for (;;) {
+        std::unique_lock<std::mutex> lk(mutex_);
+        auto it = cache_.find(blockIndex);
+        if (it != cache_.end()) {
+            // Keep the block cached: reads are often smaller than a block
+            // (the main loop reads 2 MB), so a second read reuses it.
+            out = it->second;
+            return true;
+        }
+        if (in_flight_.count(blockIndex) == 0) {
+            in_flight_.insert(blockIndex);
+            lk.unlock();
+            std::vector<char> fetched;
+            const bool ok = fetchBlock(blockIndex, fetched);
+            lk.lock();
+            in_flight_.erase(blockIndex);
+            if (ok && !prefetch_stop_) cache_[blockIndex] = std::move(fetched);
+            cache_cv_.notify_all();
+            if (ok) { out = cache_[blockIndex]; return true; }
+            return false;
+        }
+        // Another worker is fetching it; wait for the result.
+        cache_cv_.wait(lk);
+        if (prefetch_stop_) return false;
+    }
+}
+
+void BaiduPanBackend::schedulePrefetch(uint64_t fromBlock) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!opened_ || prefetch_stop_) return;
+    reapPrefetches();
+
+    size_t active = in_flight_.size();
+    if (active >= kPrefetchWindow) return;
+    const uint64_t limit = fromBlock + kPrefetchWindow;
+
+    for (uint64_t b = next_prefetch_; b < limit && active < kPrefetchWindow; ++b) {
+        if (b < fromBlock) continue;
+        if (cache_.count(b) || in_flight_.count(b)) continue;
+        if (total_size_ > 0 && b * static_cast<uint64_t>(kBlockSize) >= total_size_) break;
+        in_flight_.insert(b);
+        ++active;
+        prefetches_.push_back(std::async(std::launch::async, [this, b]() {
+            std::vector<char> data;
+            const bool ok = fetchBlock(b, data);
+            {
+                std::lock_guard<std::mutex> lk2(mutex_);
+                in_flight_.erase(b);
+                if (ok && !prefetch_stop_) cache_[b] = std::move(data);
+                cache_cv_.notify_all();
+            }
+        }));
+        util::logLine("baidu_pan: prefetch block " + std::to_string(b));
+    }
+    next_prefetch_ = std::max(next_prefetch_, limit);
+}
+
+bool BaiduPanBackend::open(const ContentRequest& request) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    status_.state = StreamState::FetchingMetadata;
+    status_.detail.clear();
+    opened_ = false;
+    urls_.clear();
+    url_mutexes_.clear();
+    files_.clear();
+    cache_.clear();
+    in_flight_.clear();
+    next_prefetch_ = 0;
+    prefetch_stop_.store(false);
+    last_failure_ = ReadFailureKind::None;
+
+#if !TSNX_BAIDU_HAVE_CURL
+    status_.state = StreamState::Error;
+    status_.detail = "built without libcurl development headers (TSNX_HAVE_CURL=0)";
+    util::logLine("baidu_pan: built without curl headers, open() unavailable");
+    return false;
+#else
+    if (isCancelled()) {
+        status_.state = StreamState::Stopping;
+        return false;
+    }
+
+    const std::string share_url = request.magnet_link;
+    const std::string surl = surlFrom(share_url);
+    const std::string pwd = extractPwd(share_url);
+    if (surl.empty()) {
+        status_.state = StreamState::Error;
+        status_.detail = "not a Baidu share URL";
+        return false;
+    }
+    if (pwd.empty()) {
+        status_.state = StreamState::Error;
+        status_.detail = "share URL has no password (?pwd=)";
+        return false;
+    }
+
+    std::map<std::string, std::string> creds;
+    std::string err;
+    if (!loadBaiduCreds(creds, bduss_, err)) {
+        status_.state = StreamState::Error;
+        status_.detail = err;
+        return false;
+    }
+
+    if (curl_handle_) {
+        curl_easy_cleanup(static_cast<CURL*>(curl_handle_));
+        curl_handle_ = nullptr;
+    }
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        status_.state = StreamState::Error;
+        status_.detail = "cannot init libcurl";
+        return false;
+    }
+    curl_handle_ = curl;
+    BaiduHttp http(curl);
+    http.cookies = creds;
+    const std::atomic<bool>* cancel = cancel_flag_.load(std::memory_order_acquire);
+
+    Params base = {{"channel", "chunlei"}, {"web", "1"}, {"clienttype", "0"}};
+
+    // ---- 1. share/verify (MUST be POST), then share page with BDCLND only.
+    Params verifyParams = base;
+    verifyParams.push_back({"surl", surl});
+    verifyParams.push_back({"t", std::to_string(nowMillis())});
+    Params verifyForm = {{"pwd", pwd}, {"vcode", ""}, {"vcode_str", ""}};
+    Params verifyHeaders = {
+        {"Referer", "https://pan.baidu.com/share/init?surl=" + surl + "&pwd=" + pwd},
+        {"X-Requested-With", "XMLHttpRequest"},
+    };
+    json verify;
+    if (!http.jsonRequest("https://pan.baidu.com/share/verify", verifyParams, &verifyForm,
+                          BROWSER_UA, "", verifyHeaders, cfg_.timeout_sec, cancel, verify, err)) {
+        status_.state = StreamState::Error;
+        status_.detail = "share/verify failed: " + err;
+        return false;
+    }
+    const int verifyErrno = jsonErrno(verify);
+    const auto bdIt = http.cookies.find("BDCLND");
+    const std::string bdclnd = (bdIt != http.cookies.end()) ? bdIt->second : std::string();
+    if (verifyErrno != 0 || bdclnd.empty()) {
+        status_.state = StreamState::Error;
+        status_.detail = "share/verify errno=" + std::to_string(verifyErrno) +
+                         (bdclnd.empty() ? " (no BDCLND)" : "");
+        return false;
+    }
+
+    // Share page: ONLY BDCLND, never BDUSS.
+    HttpResponse page;
+    std::string pageErr;
+    if (!http.request("https://pan.baidu.com/s/1" + surl, {{"pwd", pwd}}, nullptr,
+                      BROWSER_UA, "BDCLND=" + bdclnd, {}, cfg_.timeout_sec,
+                      cancel, page, pageErr)) {
+        status_.state = StreamState::Error;
+        status_.detail = "share page fetch failed: " + pageErr;
+        return false;
+    }
+    const std::string flistJson = extractFileListJson(page.body);
+    if (flistJson.empty()) {
+        status_.state = StreamState::Error;
+        status_.detail = "share page has no file_list (captcha?)";
+        return false;
+    }
+    json fileList;
+    try { fileList = json::parse(flistJson); }
+    catch (const std::exception&) {
+        status_.state = StreamState::Error;
+        status_.detail = "share page file_list is invalid JSON";
+        return false;
+    }
+    const std::string shareid = digitsAfter(page.body, "\"shareid\":");
+    std::string shareUk;
+    {
+        const size_t p = page.body.find("/sharelink");
+        if (p != std::string::npos) {
+            size_t i = p + std::string("/sharelink").size();
+            const size_t start = i;
+            while (i < page.body.size() && std::isdigit(static_cast<unsigned char>(page.body[i]))) ++i;
+            if (i > start && i < page.body.size() && page.body[i] == '-') shareUk = page.body.substr(start, i - start);
+        }
+    }
+    if (shareid.empty() || shareUk.empty()) {
+        status_.state = StreamState::Error;
+        status_.detail = "cannot parse shareid/share_uk from share page";
+        return false;
+    }
+
+    // ---- 2. PCS mkdir (app_id=266719, BDUSS only).
+    tmpdir_ = "/TSNX_" + std::to_string(nowMillis()) + "_" + randomHex(4);
+    json mk;
+    if (!http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
+                          {{"app_id", "266719"}, {"method", "mkdir"}, {"path", tmpdir_}},
+                          nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
+                          cancel, mk, err)) {
+        status_.state = StreamState::Error;
+        status_.detail = "mkdir failed: " + err;
+        return false;
+    }
+    const int mkErrno = jsonErrno(mk);
+    if (mkErrno != 0 && mkErrno != -6) {  // -6 = already exists; unique name makes this unlikely
+        status_.state = StreamState::Error;
+        status_.detail = "mkdir errno=" + std::to_string(mkErrno);
+        return false;
+    }
+
+    // ---- 3. share/transfer (BDUSS + BDCLND, both required).
+    const json fsids = fsIdList(fileList);
+    if (fsids.empty()) {
+        status_.state = StreamState::Error;
+        status_.detail = "share file_list has no fs_id";
+        return false;
+    }
+    const Params trForm = {{"fsidlist", fsids.dump()}, {"path", tmpdir_}};
+    Params trParams = base;
+    trParams.push_back({"shareid", shareid});
+    trParams.push_back({"from", shareUk});
+    trParams.push_back({"ondup", "newcopy"});
+    trParams.push_back({"async", "2"});
+    json tr;
+    if (!http.jsonRequest("https://pan.baidu.com/share/transfer", trParams, &trForm,
+                          BROWSER_UA, "BDUSS=" + bduss_ + "; BDCLND=" + bdclnd,
+                          {}, cfg_.timeout_sec, cancel, tr, err)) {
+        status_.state = StreamState::Error;
+        status_.detail = "share/transfer failed: " + err;
+        return false;
+    }
+    const int trErrno = jsonErrno(tr);
+    if (trErrno != 0) {
+        status_.state = StreamState::Error;
+        status_.detail = "share/transfer errno=" + std::to_string(trErrno);
+        return false;
+    }
+
+    // ---- 4. api/list poll (up to 20x, 1s apart), then recursive walk.
+    bool listed = false;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (isCancelled()) { status_.state = StreamState::Stopping; return false; }
+        json listing;
+        Params lp = base;
+        lp.push_back({"dir", tmpdir_});
+        lp.push_back({"start", "0"});
+        lp.push_back({"num", "1000"});
+        if (http.jsonRequest("https://pan.baidu.com/api/list", lp, nullptr,
+                             BROWSER_UA, "", {}, cfg_.timeout_sec, cancel, listing, err) &&
+            jsonErrno(listing) == 0 && listing.contains("list") &&
+            listing["list"].is_array() && !listing["list"].empty()) {
+            listed = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    if (!listed) {
+        status_.state = StreamState::Error;
+        status_.detail = "transfer did not produce files in time";
+        return false;
+    }
+    files_.clear();
+    if (!listTree(http, tmpdir_, 0, files_, err, cancel)) {
+        status_.state = StreamState::Error;
+        status_.detail = "list directory failed: " + err;
+        return false;
+    }
+    if (files_.empty()) {
+        status_.state = StreamState::Error;
+        status_.detail = "transferred folder has no files";
+        return false;
+    }
+
+    // ---- 5. select target file (file_index, or the largest when -1).
+    size_t target = 0;
+    if (request.file_index >= 0 && static_cast<size_t>(request.file_index) < files_.size()) {
+        target = static_cast<size_t>(request.file_index);
+    } else {
+        for (size_t i = 1; i < files_.size(); ++i) {
+            if (files_[i].size > files_[target].size) target = i;
+        }
+    }
+    target_path_ = files_[target].path;
+    total_size_ = files_[target].size;
+
+    // ---- 6. locatedownload (UA pan.baidu.com), get direct URLs.
+    const std::string randHex = randomHex(16);
+    auto makeLocateParams = [&]() {
+        return Params{
+            {"method", "locatedownload"},
+            {"app_id", "250528"},
+            {"path", target_path_},
+            {"clienttype", "17"},
+            {"ver", "4.0"},
+            {"time", std::to_string(nowSeconds())},
+            {"rand", randHex},
+            {"devuid", DEV},
+            {"cuid", DEV},
+            {"channel", "0"},
+            {"es", "1"},
+            {"esl", "1"},
+            {"ant", "1"},
+            {"apn_id", "1_0"},
+            {"check_blue", "1"},
+            {"freeisp", "0"},
+            {"queryfree", "0"},
+            {"use", "0"},
+        };
+    };
+
+    urls_.clear();
+    auto collectUrls = [&](const json& out) {
+        if (out.is_object() && out.contains("urls") && out["urls"].is_array()) {
+            for (const auto& u : out["urls"]) {
+                if (u.is_object() && u.contains("url") && u["url"].is_string()) {
+                    urls_.push_back(u["url"].get<std::string>());
+                }
+            }
+        }
+    };
+    // Primary: UA=pan.baidu.com. Fall back to DL_UA if no URLs came back.
+    json located;
+    if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file", makeLocateParams(),
+                         nullptr, LOCATE_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
+                         cancel, located, err)) {
+        collectUrls(located);
+    }
+    if (urls_.empty()) {
+        json located2;
+        if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file", makeLocateParams(),
+                             nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
+                             cancel, located2, err)) {
+            collectUrls(located2);
+        }
+    }
+    if (urls_.empty()) {
+        status_.state = StreamState::Error;
+        status_.detail = "locatedownload returned no direct URLs";
+        return false;
+    }
+    url_mutexes_.clear();
+    for (size_t i = 0; i < urls_.size(); ++i) url_mutexes_.push_back(std::make_unique<std::mutex>());
+
+    status_.state = StreamState::StreamingOrInstalling;
+    status_.total_size = total_size_;
+    status_.detail.clear();
+    opened_ = true;
+    util::logLine("baidu_pan: opened share, direct urls=" + std::to_string(urls_.size()) +
+                  ", total_size=" + std::to_string(total_size_));
+    return true;
+#endif
+}
+
+bool BaiduPanBackend::prebuffer(std::int64_t offset, std::int64_t size) {
+    (void)offset; (void)size;
+    std::lock_guard<std::mutex> lk(mutex_);
+    return opened_;
+}
+
+std::int64_t BaiduPanBackend::read(std::int64_t offset, void* buffer, std::int64_t size) {
+    if (size <= 0 || !buffer) return 0;
+#if !TSNX_BAIDU_HAVE_CURL
+    last_failure_ = ReadFailureKind::Other;
+    return 0;
+#else
+    if (isCancelled()) return 0;
+
+    const uint64_t firstBlock = static_cast<uint64_t>(offset) / static_cast<uint64_t>(kBlockSize);
+    const uint64_t lastBlock = static_cast<uint64_t>(offset + size - 1) / static_cast<uint64_t>(kBlockSize);
+    schedulePrefetch(firstBlock);
+
+    const auto started = std::chrono::steady_clock::now();
+    int64_t copied = 0;
+    std::vector<char> block;
+    for (uint64_t b = firstBlock; b <= lastBlock; ++b) {
+        if (isCancelled()) return 0;
+        if (!ensureBlock(b, block)) {
+            last_failure_ = (last_failure_ == ReadFailureKind::None) ? ReadFailureKind::Other : last_failure_;
+            return copied > 0 ? copied : 0;
+        }
+        const uint64_t blockStart = b * static_cast<uint64_t>(kBlockSize);
+        const int64_t intersectStart = std::max<int64_t>(offset, static_cast<int64_t>(blockStart));
+        const int64_t intersectEnd = std::min<int64_t>(offset + size,
+                                        static_cast<int64_t>(blockStart + block.size()));
+        if (intersectEnd <= intersectStart) continue;
+        const size_t within = static_cast<size_t>(intersectStart - static_cast<int64_t>(blockStart));
+        const size_t n = static_cast<size_t>(intersectEnd - intersectStart);
+        if (within + n > block.size()) { last_failure_ = ReadFailureKind::Other; return copied; }
+        std::memcpy(static_cast<char*>(buffer) + copied, block.data() + within, n);
+        copied += static_cast<int64_t>(n);
+    }
+    evictBefore(firstBlock);
+
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        status_.last_offset = offset;
+        status_.last_size = static_cast<size_t>(copied);
+    }
+    const double elapsed = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
+    if (elapsed > 0.0 && copied > 0) {
+        speed_kbps_.store(static_cast<int>(copied / 1024.0 / elapsed));
+    }
+    last_failure_ = ReadFailureKind::None;
+    return copied;
+#endif
+}
+
+BackendStatus BaiduPanBackend::status() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return status_;
+}
+
+bool BaiduPanBackend::isAvailable() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return opened_ && !urls_.empty();
+}
+
+void BaiduPanBackend::setCancelFlag(const std::atomic<bool>* flag) {
+    cancel_flag_.store(flag, std::memory_order_release);
+}
+
+int BaiduPanBackend::downloadSpeedKBps() const {
+    return speed_kbps_.load();
+}
+
+ReadFailureKind BaiduPanBackend::lastReadFailure() const {
+    return last_failure_;
+}
+
+bool BaiduPanBackend::shouldFallbackOnReadFailure() const {
+    return last_failure_ != ReadFailureKind::None;
+}
+
+void BaiduPanBackend::close() {
+    // Abort in-flight prefetches first; downloadRange() polls this flag.
+    prefetch_stop_.store(true);
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        cache_cv_.notify_all();
+    }
+    // Wait for prefetches to unwind before tearing down the curl handle.
+    // (fetchBlock uses its own curl handle, but we still avoid racing on state.)
+    {
+        std::vector<std::future<void>> futures;
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            futures.swap(prefetches_);
+        }
+        for (auto& f : futures) {
+            if (f.valid()) f.wait();
+        }
+    }
+
+    std::string bduss;
+    std::string tmpdir;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        bduss = bduss_;
+        tmpdir = tmpdir_;
+    }
+
+#if TSNX_BAIDU_HAVE_CURL
+    // Best-effort delete of the transferred copy: PCS method=delete, BDUSS only.
+    if (!bduss.empty() && !tmpdir.empty() && curl_handle_) {
+        auto* curl = static_cast<CURL*>(curl_handle_);
+        BaiduHttp http(curl);
+        http.cookies["BDUSS"] = bduss;
+        json deleted;
+        std::string err;
+        const Params form = {{"path", tmpdir}};
+        if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
+                             {{"app_id", "266719"}, {"method", "delete"}}, &form,
+                             DL_UA, "BDUSS=" + bduss, {}, cfg_.timeout_sec,
+                             nullptr, deleted, err)) {
+            util::logLine("baidu_pan: temp folder cleanup errno=" +
+                          std::to_string(jsonErrno(deleted)));
+        } else {
+            util::logLine("baidu_pan: temp folder cleanup failed (ignored)");
+        }
+    }
+#endif
+
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (curl_handle_) {
+#if TSNX_BAIDU_HAVE_CURL
+            curl_easy_cleanup(static_cast<CURL*>(curl_handle_));
+#endif
+            curl_handle_ = nullptr;
+        }
+        opened_ = false;
+        urls_.clear();
+        url_mutexes_.clear();
+        files_.clear();
+        cache_.clear();
+        in_flight_.clear();
+        target_path_.clear();
+        tmpdir_.clear();
+        last_failure_ = ReadFailureKind::None;
+        speed_kbps_.store(-1);
+        status_.state = StreamState::Stopping;
+        status_.detail.clear();
+    }
+}
+
+// ================================================================= listShareFiles
+bool BaiduPanBackend::listShareFiles(const std::string& share_url,
+                                     std::vector<BaiduShareFile>& out_files,
+                                     std::string& err) {
+    out_files.clear();
+#if !TSNX_BAIDU_HAVE_CURL
+    err = "built without libcurl development headers (TSNX_HAVE_CURL=0)";
+    return false;
+#else
+    const std::string surl = surlFrom(share_url);
+    const std::string pwd = extractPwd(share_url);
+    if (surl.empty()) { err = "not a Baidu share URL"; return false; }
+    if (pwd.empty()) { err = "share URL has no password (?pwd=)"; return false; }
+
+    std::map<std::string, std::string> creds;
+    std::string bduss;
+    if (!loadBaiduCreds(creds, bduss, err)) return false;
+
+    CURL* curl = curl_easy_init();
+    if (!curl) { err = "cannot init libcurl"; return false; }
+    BaiduHttp http(curl);
+    http.cookies = creds;
+    auto cleanup = [&]() { curl_easy_cleanup(curl); };
+
+    Params base = {{"channel", "chunlei"}, {"web", "1"}, {"clienttype", "0"}};
+    Params verifyParams = base;
+    verifyParams.push_back({"surl", surl});
+    verifyParams.push_back({"t", std::to_string(nowMillis())});
+    Params verifyForm = {{"pwd", pwd}, {"vcode", ""}, {"vcode_str", ""}};
+    Params verifyHeaders = {
+        {"Referer", "https://pan.baidu.com/share/init?surl=" + surl + "&pwd=" + pwd},
+        {"X-Requested-With", "XMLHttpRequest"},
+    };
+    json verify;
+    if (!http.jsonRequest("https://pan.baidu.com/share/verify", verifyParams, &verifyForm,
+                          BROWSER_UA, "", verifyHeaders, 45, nullptr, verify, err)) {
+        cleanup(); return false;
+    }
+    const auto bdIt = http.cookies.find("BDCLND");
+    if (jsonErrno(verify) != 0 || bdIt == http.cookies.end() || bdIt->second.empty()) {
+        err = "share/verify failed or no BDCLND";
+        cleanup(); return false;
+    }
+    const std::string bdclnd = bdIt->second;
+
+    HttpResponse page;
+    std::string pageErr;
+    if (!http.request("https://pan.baidu.com/s/1" + surl, {{"pwd", pwd}}, nullptr,
+                      BROWSER_UA, "BDCLND=" + bdclnd, {}, 45, nullptr, page, pageErr)) {
+        err = "share page fetch failed: " + pageErr;
+        cleanup(); return false;
+    }
+    const std::string flistJson = extractFileListJson(page.body);
+    if (flistJson.empty()) { err = "share page has no file_list (captcha?)"; cleanup(); return false; }
+    json fileList;
+    try { fileList = json::parse(flistJson); }
+    catch (const std::exception&) { err = "share page file_list is invalid JSON"; cleanup(); return false; }
+
+    std::vector<std::string> dirs;
+    if (fileList.is_array()) {
+        for (const auto& f : fileList) {
+            BaiduShareFile item;
+            item.path = f.value("path", f.value("server_filename", ""));
+            item.size = static_cast<uint64_t>(std::strtoull(f.value("size", "0").c_str(), nullptr, 10));
+            const std::string isdir = f.value("isdir", "0");
+            item.is_dir = (isdir == "1");
+            out_files.push_back(std::move(item));
+            if (item.is_dir) dirs.push_back(f.value("path", ""));
+        }
+    }
+    for (const auto& d : dirs) {
+        std::vector<RemoteFile> nested;
+        if (!listTree(http, d, 1, nested, err, nullptr)) { cleanup(); return false; }
+        for (const auto& nf : nested) {
+            BaiduShareFile item;
+            item.path = nf.path;
+            item.size = nf.size;
+            item.is_dir = false;
+            out_files.push_back(std::move(item));
+        }
+    }
+    cleanup();
+    return true;
+#endif
+}
+
+} // namespace datasource

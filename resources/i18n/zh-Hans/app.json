@@ -748,6 +748,7 @@
         "data_mode": "下载传输引擎",
         "mode_torrserver": "TorrServer 服务",
         "mode_engine": "原生内建引擎",
+        "mode_baidu": "百度网盘",
         "mode_changed": "传输引擎切换成功",
         "remote_url": "远程服务端地址",
         "remote_url_hint": "http://192.168.1.x:8090",

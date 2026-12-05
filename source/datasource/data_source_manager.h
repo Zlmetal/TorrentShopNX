@@ -11,7 +11,8 @@ namespace datasource {
 enum class DataSourceMode {
     Remote,       // External TorrServer
     LocalClient,  // Built-in custom engine (legacy name kept for UI compatibility)
-    CustomEngine  // Built-in lightweight custom engine
+    CustomEngine, // Built-in lightweight custom engine
+    BaiduPan      // Baidu netdisk share links
 };
 
 class DataSourceManager {

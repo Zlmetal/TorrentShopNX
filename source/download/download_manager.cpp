@@ -31,6 +31,7 @@
 #include "../utils/file_ops.h"
 #include "../datasource/file_data_source.h"
 #include "../datasource/concat_data_source.h"
+#include "../datasource/baidu_pan_backend.h"
 #include "../utils/archive_peek.h"
 #include "../installer/installed_ports.h"
 #include "../installer/PortInstallPlanner.hpp"
@@ -418,6 +419,25 @@ static bool resolveWorkerFiles(bool is_local_backend,
                                std::string& out_error) {
     out_files.clear();
     out_error.clear();
+
+    if (datasource::BaiduPanBackend::isBaiduShareUrl(magnet)) {
+        std::vector<datasource::BaiduShareFile> share_files;
+        if (!datasource::BaiduPanBackend::listShareFiles(magnet, share_files, out_error)) {
+            return false;
+        }
+        out_files.reserve(share_files.size());
+        int index = 0;
+        for (const auto& f : share_files) {
+            if (f.is_dir) continue;
+            torrent::TorrentFileInfo tf;
+            tf.index = index++;
+            tf.name = f.path;
+            tf.size = f.size;
+            tf.wanted = true;
+            out_files.push_back(std::move(tf));
+        }
+        return !out_files.empty();
+    }
 
     if (is_local_backend) {
         tsnx_engine* eng = datasource::CustomEngineClient::instance().sharedEngine();
@@ -3981,7 +4001,8 @@ bool DownloadManager::startDownload(size_t index) {
     }
 
     const std::string link = normalizeTorrentLink(item.magnet);
-    const bool local_mode_only = (isLocalBackend());
+    const bool is_baidu = datasource::BaiduPanBackend::isBaiduShareUrl(link);
+    const bool local_mode_only = (isLocalBackend() && !is_baidu);
     std::string local_hash;
     int id = -1;
     if (local_mode_only) {
@@ -4003,6 +4024,10 @@ bool DownloadManager::startDownload(size_t index) {
             }
         }
         util::logLine("download: local client queued hash=" + local_hash);
+    } else if (datasource::BaiduPanBackend::isBaiduShareUrl(link)) {
+        // Baidu share links have no BTIH. A deterministic synthetic hash keeps
+        // the rest of the download pipeline (dedup, state, file indexing) happy.
+        id = -1;
     } else {
         id = getTorrent()->addMagnet(link);
         if (id < 0) {
@@ -4045,7 +4070,9 @@ bool DownloadManager::startDownload(size_t index) {
     item.dl_speed_last_bytes = 0;
     item.dl_speed_last_at = std::chrono::steady_clock::time_point{};
 
-    if (local_mode_only) {
+    if (datasource::BaiduPanBackend::isBaiduShareUrl(link)) {
+        item.torrent_hash = datasource::BaiduPanBackend::makeSyntheticHash(link);
+    } else if (local_mode_only) {
         item.torrent_hash = local_hash;
     } else if (item.torrent_id >= 0) {
         std::string hash;
@@ -6312,6 +6339,25 @@ bool DownloadManager::probeTorrentFiles(const std::string& magnet,
     }
 
     const std::string link = normalizeTorrentLink(magnet);
+    if (datasource::BaiduPanBackend::isBaiduShareUrl(link)) {
+        std::vector<datasource::BaiduShareFile> share_files;
+        if (!datasource::BaiduPanBackend::listShareFiles(link, share_files, out_error)) {
+            return false;
+        }
+        out_files.reserve(share_files.size());
+        int index = 0;
+        for (const auto& f : share_files) {
+            if (f.is_dir) continue;
+            torrent::TorrentFileInfo tf;
+            tf.index = index++;
+            tf.name = f.path;
+            tf.size = f.size;
+            tf.wanted = true;
+            out_files.push_back(std::move(tf));
+        }
+        return !out_files.empty();
+    }
+
     if (isLocalBackend()) {
         std::vector<datasource::CustomEngineFileInfo> local_files;
         std::string probe_err;

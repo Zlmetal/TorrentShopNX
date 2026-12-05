@@ -1074,13 +1074,15 @@ brls::View* SettingsTab::buildDownloadsTab() {
     slowSkipHint->setMarginRight(16.0f);
     box->addView(slowSkipHint);
 
-    // Режим работы (движок / TorrServer)
+    // Режим работы (движок / TorrServer / Baidu Pan)
     std::vector<std::string> modes = {
         "app/settings/mode_torrserver"_i18n,
-        "app/settings/mode_engine"_i18n
+        "app/settings/mode_engine"_i18n,
+        "app/settings/mode_baidu"_i18n
     };
     int initialMode = 0;
     if (cfg.getDataMode() == "local_client" || cfg.getDataMode() == "custom_engine") initialMode = 1;
+    if (cfg.getDataMode() == "baidu_pan") initialMode = 2;
 
     // Адрес удалённого TorrServer
     auto* remoteUrlCell = new brls::DetailCell();
@@ -1182,8 +1184,10 @@ brls::View* SettingsTab::buildDownloadsTab() {
 
     auto* modeCell = new brls::SelectorCell();
     modeCell->init("app/settings/data_mode"_i18n, modes, initialMode, [](int selected) {}, [&cfg, &dm, remoteUrlCell, loginCell, passwordCell](int selected) {
-        const auto vis = (selected == 1) ? brls::Visibility::GONE : brls::Visibility::VISIBLE;
-        if (selected == 1) {
+        if (selected == 2) {
+            cfg.setDataMode("baidu_pan");
+            dm.dataSourceManager().setMode(datasource::DataSourceMode::BaiduPan);
+        } else if (selected == 1) {
             cfg.setDataMode("custom_engine");
             dm.dataSourceManager().setMode(datasource::DataSourceMode::CustomEngine);
         } else {
@@ -1193,6 +1197,7 @@ brls::View* SettingsTab::buildDownloadsTab() {
                 ui::DownloadManager::instance().getImpl().refreshRemoteServer();
             });
         }
+        const auto vis = (selected == 1 || selected == 2) ? brls::Visibility::GONE : brls::Visibility::VISIBLE;
         remoteUrlCell->setVisibility(vis);
         loginCell->setVisibility(vis);
         passwordCell->setVisibility(vis);

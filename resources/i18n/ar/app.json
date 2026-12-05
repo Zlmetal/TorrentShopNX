@@ -683,6 +683,7 @@
         "data_mode": "محرك التورنت",
         "mode_torrserver": "خادم TorrServer خارجي",
         "mode_engine": "محرك مدمج مباشر (موصى به)",
+        "mode_baidu": "بايدو بان",
         "mode_changed": "تم تغيير محرك التورنت",
         "remote_url": "عنوان خادم TorrServer",
         "remote_url_hint": "مثال: http://192.168.1.100:8090",

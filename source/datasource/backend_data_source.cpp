@@ -1,5 +1,6 @@
 #include "backend_data_source.h"
 
+#include "baidu_pan_backend.h"
 #include "../utils/log.h"
 
 namespace datasource {
@@ -22,6 +23,9 @@ void BackendDataSource::setTorrentContext(const std::string& info_hash,
     if (!info_hash.empty()) request_.info_hash = info_hash;
     if (!magnet_link.empty()) request_.magnet_link = magnet_link;
     if (!torrent_file_path.empty()) request_.torrent_file_path = torrent_file_path;
+    // A Baidu share URL is not a magnet; route it to the Baidu backend
+    // regardless of how this data source was originally constructed.
+    baidu_mode_ = BaiduPanBackend::isBaiduShareUrl(request_.magnet_link);
 }
 
 void BackendDataSource::setSchedulerEnabled(bool enabled) {
@@ -154,10 +158,16 @@ void BackendDataSource::close() {
 }
 
 void BackendDataSource::ensureBackend() {
-    if (backend_) {
+    if (backend_ && baidu_mode_ == (backend_->type() == BackendType::BaiduPan)) {
         return;
     }
-    backend_ = create_backend(backend_type_, cfg_);
+    backend_.reset();
+    if (baidu_mode_) {
+        backend_ = create_backend(BackendType::BaiduPan, cfg_);
+        util::logLine("ds: switched to Baidu Pan backend");
+    } else {
+        backend_ = create_backend(backend_type_, cfg_);
+    }
 }
 
 } // namespace datasource

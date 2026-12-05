@@ -113,6 +113,7 @@ std::string DataSourceManager::modeDescription() const {
         case DataSourceMode::Remote:       return "TorrServer";
         case DataSourceMode::LocalClient:  return "Custom engine";
         case DataSourceMode::CustomEngine: return "Custom engine";
+        case DataSourceMode::BaiduPan:     return "Baidu Pan";
     }
     return "Unknown";
 }

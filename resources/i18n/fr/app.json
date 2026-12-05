@@ -748,6 +748,7 @@
         "data_mode": "Moteur de téléchargement",
         "mode_torrserver": "TorrServer",
         "mode_engine": "Moteur natif",
+        "mode_baidu": "Baidu Pan",
         "mode_changed": "Mode du moteur modifié avec succès",
         "remote_url": "URL du serveur distant",
         "remote_url_hint": "http://192.168.1.x:8090",

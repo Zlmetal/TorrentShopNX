@@ -686,6 +686,7 @@
         "data_mode": "Режим работы",
         "mode_torrserver": "Удаленный TorrServer",
         "mode_engine": "Собственный движок",
+        "mode_baidu": "Baidu Pan",
         "mode_changed": "Режим загрузки изменен",
         "remote_url": "Адрес TorrServer",
         "remote_url_hint": "Введите адрес удаленного TorrServer",

@@ -46,6 +46,7 @@ public:
     void setCatalogSourceUrl(const std::string& url);
     bool hasCustomCatalogSourceUrl() const;
 
+    // "torrserver" | "local_client" | "baidu_pan"
     std::string getDataMode() const;
     void setDataMode(const std::string& mode);
 

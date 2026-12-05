@@ -10,6 +10,7 @@
 #include "../utils/app_paths.h"
 #include "../utils/file_ops.h"
 #include "../utils/string_utils.h"
+#include "../datasource/baidu_pan_backend.h"
 #include "../download/game_stage_utils.h"
 #include "../config/config.h"
 
@@ -62,7 +63,9 @@ void DownloadManager::init() {
     net::setServerAuth(cfg.getTorrServerUrl(), cfg.getTorrServerLogin(), cfg.getTorrServerPassword());
     impl_.dataSourceManager().setRemoteUrl(cfg.getTorrServerUrl());
     const std::string mode = cfg.getDataMode();
-    if (mode == "local_client" || mode == "custom_engine") {
+    if (mode == "baidu_pan") {
+        impl_.dataSourceManager().setMode(datasource::DataSourceMode::BaiduPan);
+    } else if (mode == "local_client" || mode == "custom_engine") {
         impl_.dataSourceManager().setMode(datasource::DataSourceMode::CustomEngine);
     } else {
         impl_.dataSourceManager().setMode(datasource::DataSourceMode::Remote);
@@ -89,10 +92,23 @@ void DownloadManager::shutdown() {
 
 bool DownloadManager::hasActiveDownload(const std::string& topic_id, const std::string& magnet, int forced_file_index) const {
     std::lock_guard<std::recursive_mutex> lock(const_cast<download::DownloadManager&>(impl_).queueMutex());
-    std::string newHash;
-    if (!magnet.empty()) {
-        newHash = util::extractBtihHash(magnet);
-    }
+    // Catalogs escape query separators; normalize BOTH sides to the same key
+    // so an already-queued item and a freshly clicked share resolve identically.
+    auto hashOf = [](const std::string& raw) {
+        std::string m = raw;
+        for (const auto* token : {"&amp;", "&#38;", "\\u0026", "\\u002F", "\\/"}) {
+            const std::string t(token);
+            size_t p;
+            while ((p = m.find(t)) != std::string::npos) {
+                const std::string rep = (t[0] == '&') ? "&" : (t == "\\u002F" || t == "\\/") ? "/" : "&";
+                m.replace(p, t.size(), rep);
+            }
+        }
+        return datasource::BaiduPanBackend::isBaiduShareUrl(m)
+                   ? datasource::BaiduPanBackend::makeSyntheticHash(m)
+                   : util::extractBtihHash(m);
+    };
+    std::string newHash = magnet.empty() ? std::string() : hashOf(magnet);
 
     for (const auto& item : impl_.queue()) {
         if (item.state == download::DownloadState::Completed ||
@@ -110,7 +126,7 @@ bool DownloadManager::hasActiveDownload(const std::string& topic_id, const std::
         if (!newHash.empty()) {
             std::string itemHash = item.torrent_hash;
             if (itemHash.empty() && !item.magnet.empty()) {
-                itemHash = util::extractBtihHash(item.magnet);
+                itemHash = hashOf(item.magnet);
             }
             if (!itemHash.empty() && util::equalsIgnoreCase(newHash, itemHash)) {
                 // If either is full torrent (forced_file_index == -1), or both target same file

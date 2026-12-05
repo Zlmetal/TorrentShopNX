@@ -12,7 +12,8 @@ namespace datasource {
 enum class BackendType {
     ExternalTorrServer,
     LocalLibtorrent,
-    CustomEngine
+    CustomEngine,
+    BaiduPan
 };
 
 enum class StreamState {

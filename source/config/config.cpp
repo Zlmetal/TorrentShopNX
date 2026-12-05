@@ -382,7 +382,7 @@ void ConfigManager::load() {
                 download_complete_sound_ = (low == "1" || low == "true" || low == "yes" || low == "on");
             }
         }
-        if (data_mode_ != "torrserver" && data_mode_ != "local_client") data_mode_ = "local_client";
+        if (data_mode_ != "torrserver" && data_mode_ != "local_client" && data_mode_ != "baidu_pan") data_mode_ = "local_client";
         if (install_location_ != "sd" && install_location_ != "nand" && install_location_ != "usb") install_location_ = "auto";
         if (!isValidLanguage(language_)) language_ = "auto";
         if (retro_roms_mode_ != "custom") {
@@ -419,7 +419,7 @@ void ConfigManager::load() {
                         sound_effects_enabled_, rumble_enabled_,
                         use_builtin_keyboard_,
                         catalog_app_version_);
-        if (data_mode_ != "torrserver" && data_mode_ != "local_client") data_mode_ = "local_client";
+        if (data_mode_ != "torrserver" && data_mode_ != "local_client" && data_mode_ != "baidu_pan") data_mode_ = "local_client";
         if (install_location_ != "sd" && install_location_ != "nand" && install_location_ != "usb") install_location_ = "auto";
         if (!isValidLanguage(language_)) language_ = "auto";
         if (retro_roms_mode_ != "custom") {
@@ -649,7 +649,7 @@ void ConfigManager::setDataMode(const std::string& mode) {
     std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
-    if (normalized != "torrserver" && normalized != "local_client") {
+    if (normalized != "torrserver" && normalized != "local_client" && normalized != "baidu_pan") {
         normalized = "local_client";
     }
     data_mode_ = normalized;

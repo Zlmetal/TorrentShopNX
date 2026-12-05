@@ -748,6 +748,7 @@
         "data_mode": "運作模式",
         "mode_torrserver": "遠端 TorrServer",
         "mode_engine": "內建引擎",
+        "mode_baidu": "百度網盤",
         "mode_changed": "下載模式已變更",
         "remote_url": "TorrServer 網址",
         "remote_url_hint": "請輸入遠端 TorrServer 位址",
