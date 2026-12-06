@@ -14,8 +14,10 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <sys/stat.h>
+#include <unordered_map>
 
 extern std::vector<Game> g_games;
 
@@ -302,6 +304,78 @@ const Game* matchWithIndex(const CollectionMatchIndex& index, const CollectionEn
     }
 
     return best;
+}
+
+namespace {
+
+// resources/cover_by_title_id.json: {"<16 hex title_id>": "<cover url>", ...}
+// ~6900 entries, 0.74 MB, built by tools/build_cover_index.py.
+struct CoverByTitleId {
+    std::unordered_map<std::string, std::string> map;
+    bool loaded = false;
+    std::mutex mtx;
+};
+
+CoverByTitleId& coverTable() {
+    static CoverByTitleId t;
+    return t;
+}
+
+void loadCoverTableLocked(CoverByTitleId& t) {
+    if (t.loaded) return;
+    t.loaded = true;  // 只试一次：失败也不再反复读盘
+
+    std::string body;
+    bool ok = false;
+#ifdef __SWITCH__
+    ok = readFileFast("romfs:/cover_by_title_id.json", body) && !body.empty();
+#else
+    ok = readFileFast("resources/cover_by_title_id.json", body) && !body.empty();
+    if (!ok) ok = readFileFast("../resources/cover_by_title_id.json", body) && !body.empty();
+#endif
+    if (!ok) {
+        util::logLine("collections: cover_by_title_id.json not found (no fallback covers)");
+        return;
+    }
+
+    try {
+        auto j = nlohmann::json::parse(body);
+        if (!j.is_object()) return;
+        t.map.reserve(j.size() * 2);
+        for (auto it = j.begin(); it != j.end(); ++it) {
+            if (!it.value().is_string()) continue;
+            std::string url = it.value().get<std::string>();
+            if (url.empty() || url.find("https://") != 0) continue;
+            std::string key = it.key();
+            for (char& c : key) {
+                if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+            }
+            if (key.size() != 16) continue;
+            t.map.emplace(std::move(key), std::move(url));
+        }
+        util::logLine("collections: loaded " + std::to_string(t.map.size()) +
+                      " fallback covers by title_id");
+    } catch (const std::exception& e) {
+        util::logLine(std::string("collections: cover_by_title_id parse error: ") + e.what());
+    }
+}
+
+} // namespace
+
+const std::string& coverForTitleId(const std::string& title_id) {
+    static const std::string kEmpty;
+    if (title_id.size() != 16) return kEmpty;
+
+    std::string key = title_id;
+    for (char& c : key) {
+        if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    auto& t = coverTable();
+    std::lock_guard<std::mutex> lock(t.mtx);
+    loadCoverTableLocked(t);
+    auto it = t.map.find(key);
+    return it == t.map.end() ? kEmpty : it->second;
 }
 
 } // namespace catalog

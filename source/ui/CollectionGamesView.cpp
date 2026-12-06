@@ -395,9 +395,23 @@ brls::RecyclerCell* CollectionGamesView::GamesDataSource::cellForRow(
                 cardBox->setVisibility(brls::Visibility::VISIBLE);
                 cardBox->setFocusable(true);
 
+                // Fast indexed match (O(1) by title_id or single normalized scan).
+                // Done before the title is set so the card can show the catalog's
+                // Chinese name instead of the English one from the collection JSON.
+                if (!parent_->matchedComputed_[idx]) {
+                    const Game* matched = catalog::matchWithIndex(parent_->matchIndex_, entry);
+                    if (matched) {
+                        parent_->matchedGames_[idx] = *matched;
+                    }
+                    parent_->matchedComputed_[idx] = true;
+                }
+
+                bool hasMatch = parent_->matchedComputed_[idx] &&
+                                !parent_->matchedGames_[idx].title.empty();
+
                 // One line with an ellipsis; scrolls in full while the card is focused
                 brls::Label* titleLabel = cards[i].title;
-                titleLabel->setText(entry.title);
+                titleLabel->setText(hasMatch ? parent_->matchedGames_[idx].title : entry.title);
 
                 cardBox->getFocusEvent()->clear();
                 cardBox->getFocusLostEvent()->clear();
@@ -429,18 +443,6 @@ brls::RecyclerCell* CollectionGamesView::GamesDataSource::cellForRow(
                         metaLabel->setVisibility(brls::Visibility::GONE);
                     }
                 }
-
-                // Fast indexed match (O(1) by title_id or single normalized scan)
-                if (!parent_->matchedComputed_[idx]) {
-                    const Game* matched = catalog::matchWithIndex(parent_->matchIndex_, entry);
-                    if (matched) {
-                        parent_->matchedGames_[idx] = *matched;
-                    }
-                    parent_->matchedComputed_[idx] = true;
-                }
-
-                bool hasMatch = parent_->matchedComputed_[idx] &&
-                                !parent_->matchedGames_[idx].title.empty();
 
                 brls::Label* statsLabel = cards[i].stats;
                 if (statsLabel) {
@@ -492,6 +494,12 @@ brls::RecyclerCell* CollectionGamesView::GamesDataSource::cellForRow(
                 }
 
                 std::string coverUrl = hasMatch ? parent_->matchedGames_[idx].cover : "";
+                if (coverUrl.empty() && !entry.title_id.empty()) {
+                    // Not in our catalog (or the catalog row has no cover): fall back to
+                    // the built-in title_id -> cover table, which covers ~98% of the
+                    // collection entries.
+                    coverUrl = catalog::coverForTitleId(entry.title_id);
+                }
                 if (i == 0 && parent_->coverLogBudget_ > 0) {
                     parent_->coverLogBudget_--;
                     util::logLine("collections: covers row=" + std::to_string(row) +

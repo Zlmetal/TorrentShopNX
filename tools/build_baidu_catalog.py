@@ -15,6 +15,7 @@
 """
 import argparse
 import hashlib
+import html
 import json
 import os
 import random
@@ -48,7 +49,9 @@ PORT_KEYWORDS = (
 MIN_RECORDS = 6000  # 低于此数视为抓取异常，拒绝覆盖已有目录
 
 # 封面映射表：按游戏名（英文优先、中文次之）匹配公开封面库。
-# 由 tools/cover_index.json 提供（约 7868 条，从 switch-game-collection 生成）。
+# 由 tools/build_cover_index.py 生成：
+#   {归一化名: {"c": cover_url, "t": title_id}}  （约 9500 条，源自 switch-game-collection）
+# 旧格式（值为字符串 URL）仍兼容读取。
 _COVER_INDEX = None
 COVER_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index.json")
 
@@ -65,19 +68,38 @@ def load_cover_index():
 
 
 def normalize_name(s):
-    """NFKC 归一化后只留字母数字与中日韩汉字，用于宽容匹配游戏名。"""
-    s = unicodedata.normalize("NFKC", str(s)).lower()
+    """HTML 实体解码 + NFKC 归一化后只留字母数字与中日韩汉字，用于宽容匹配游戏名。"""
+    s = html.unescape(str(s))
+    s = unicodedata.normalize("NFKC", s).lower()
     return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", s)
 
 
+def cover_keys(s):
+    """一个名字的多个候选查表键：整名、去括号名、去方括号名。"""
+    s = str(s or "")
+    out = []
+    for v in (s, re.sub(r"\([^)]*\)", " ", s), re.sub(r"\[[^\]]*\]", " ", s)):
+        k = normalize_name(v)
+        if len(k) >= 3 and k not in out:
+            out.append(k)
+    return out
+
+
 def lookup_cover(g):
+    """返回 (cover_url, title_id)。"""
     idx = load_cover_index()
-    for key in (normalize_name(g.get("en")), normalize_name(g.get("cn"))):
-        if key and len(key) >= 3:
-            cover = idx.get(key)
-            if cover:
-                return cover
-    return ""
+    for raw in (g.get("en"), g.get("cn")):
+        for key in cover_keys(raw):
+            hit = idx.get(key)
+            if not hit:
+                continue
+            if isinstance(hit, dict):
+                cover = hit.get("c") or ""
+                if cover:
+                    return cover, (hit.get("t") or "")
+            elif hit:
+                return str(hit), ""
+    return "", ""
 
 
 def field_value(fv):
@@ -217,8 +239,11 @@ def build_entry(g):
     if desc:
         description += " | " + desc
 
+    cover, title_id = lookup_cover(g)
+
     return {
         "title": title,
+        "title_id": title_id,
         "size": "",
         "magnet": url,
         "topic_id": hashlib.sha1(url.encode("utf-8")).hexdigest()[:32],
@@ -226,7 +251,7 @@ def build_entry(g):
         "year": year,
         "multiplayer": players,
         "description": description,
-        "cover": clean(lookup_cover(g)),
+        "cover": clean(cover),
     }
 
 

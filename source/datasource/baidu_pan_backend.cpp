@@ -970,10 +970,13 @@ bool BaiduPanBackend::fetchBlock(uint64_t blockIndex, std::vector<char>& out) {
         return false;
     }
     out = std::move(r.data);
+    // Only bytes that actually came over HTTP feed the speed sampler; bytes
+    // served out of cache_ must never be counted (see sampleSpeed()).
+    net_bytes_total_.fetch_add(out.size(), std::memory_order_relaxed);
+    // Prefetch workers land blocks too, so refresh here as well: read() may not
+    // be called again for a while while the window fills up.
+    sampleSpeed();
 
-    const double elapsed = std::chrono::duration<double>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    (void)elapsed;
     return true;
 #endif
 }
@@ -1422,7 +1425,6 @@ std::int64_t BaiduPanBackend::read(std::int64_t offset, void* buffer, std::int64
     const uint64_t lastBlock = static_cast<uint64_t>(offset + size - 1) / static_cast<uint64_t>(kBlockSize);
     schedulePrefetch(firstBlock);
 
-    const auto started = std::chrono::steady_clock::now();
     int64_t copied = 0;
     std::vector<char> block;
     for (uint64_t b = firstBlock; b <= lastBlock; ++b) {
@@ -1449,14 +1451,41 @@ std::int64_t BaiduPanBackend::read(std::int64_t offset, void* buffer, std::int64
         status_.last_offset = offset;
         status_.last_size = static_cast<size_t>(copied);
     }
-    const double elapsed = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - started).count();
-    if (elapsed > 0.0 && copied > 0) {
-        speed_kbps_.store(static_cast<int>(copied / 1024.0 / elapsed));
-    }
+    // Speed comes from the network byte counter only. Deriving it from this
+    // call's wall time was wrong: when every block was already in cache_ the
+    // memcpy took microseconds and the UI showed ~1 GB/s.
+    sampleSpeed();
     last_failure_ = ReadFailureKind::None;
     return copied;
 #endif
+}
+
+void BaiduPanBackend::sampleSpeed() const {
+    const uint64_t total = net_bytes_total_.load(std::memory_order_relaxed);
+    const auto now = std::chrono::steady_clock::now();
+
+    std::lock_guard<std::mutex> lk(speed_mutex_);
+    if (speed_sample_at_.time_since_epoch().count() == 0) {
+        speed_sample_at_ = now;
+        speed_sample_bytes_ = total;
+        return;
+    }
+    const double dt = std::chrono::duration<double>(now - speed_sample_at_).count();
+    if (dt < 0.5) return;
+    const uint64_t delta = total - speed_sample_bytes_;
+    // An empty window is normal between two block fetches, so the baseline is
+    // NOT advanced here: keeping it lets dt grow until the window has really
+    // been idle for 3 s, and only then do we report a stall.
+    if (delta == 0) {
+        if (dt < 3.0) return;
+        speed_sample_at_ = now;
+        speed_sample_bytes_ = total;
+        speed_kbps_.store(0);
+        return;
+    }
+    speed_sample_at_ = now;
+    speed_sample_bytes_ = total;
+    speed_kbps_.store(static_cast<int>(static_cast<double>(delta) / 1024.0 / dt));
 }
 
 BackendStatus BaiduPanBackend::status() const {
@@ -1549,6 +1578,12 @@ void BaiduPanBackend::close() {
         tmpdir_.clear();
         last_failure_ = ReadFailureKind::None;
         speed_kbps_.store(-1);
+        net_bytes_total_.store(0);
+        {
+            std::lock_guard<std::mutex> slk(speed_mutex_);
+            speed_sample_at_ = std::chrono::steady_clock::time_point{};
+            speed_sample_bytes_ = 0;
+        }
         status_.state = StreamState::Stopping;
         status_.detail.clear();
     }

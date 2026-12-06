@@ -1147,7 +1147,7 @@ inline bool writeTextFile(const std::string& path, const std::string& body) {
 // catalog is empty (e.g. language switch produced a fresh path).
 inline void seedBaiduCatalogIfNeeded() {
     auto& cfg = config::ConfigManager::instance();
-    const std::string marker = std::string(TSNX_DATA_DIR) + "/.baidu_edition_v2";
+    const std::string marker = std::string(TSNX_DATA_DIR) + "/.baidu_edition_v3";
     struct stat mst;
     const bool firstRun = (stat(marker.c_str(), &mst) != 0);
     if (firstRun) {
@@ -1183,7 +1183,7 @@ inline void seedBaiduCatalogIfNeeded() {
         std::filesystem::remove(getCatalogDiffEtagPath(), ec);
         util::logLine("seedBaiduCatalog: seeded " + jsonPath + " bytes=" + std::to_string(body.size()));
     }
-    if (firstRun) writeTextFile(marker, "2");
+    if (firstRun) writeTextFile(marker, "3");
 }
 
 inline std::string readTextFile(const std::string& path) {

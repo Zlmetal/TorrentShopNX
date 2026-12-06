@@ -3,6 +3,7 @@
 #include "i_content_backend.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <future>
@@ -109,6 +110,17 @@ private:
     ReadFailureKind last_failure_ = ReadFailureKind::None;
     std::atomic<int> speed_kbps_{-1};
 
+    // Network-throughput sampler. speed_kbps_ used to be computed from a
+    // single read() call's wall time, which explodes whenever the block came
+    // from cache_ (a 4 MB memcpy in microseconds reads as ~1 GB/s on the UI).
+    // Instead only the bytes that actually arrived over HTTP are counted, and
+    // they are diffed across a >= 0.5 s window.
+
+    std::atomic<uint64_t> net_bytes_total_{0};
+    mutable std::mutex speed_mutex_;
+    std::chrono::steady_clock::time_point speed_sample_at_{};
+    uint64_t speed_sample_bytes_ = 0;
+
     // Bounded prefetch window (guarded by mutex_ / cache_cv_).
     std::map<uint64_t, std::vector<char>> cache_;
     std::set<uint64_t> in_flight_;
@@ -133,6 +145,9 @@ private:
 
     /// Drop cached blocks strictly older than `keep_from_block`.
     void evictBefore(uint64_t keep_from_block);
+
+    /// Recompute speed_kbps_ from the network byte counter over a >= 0.5 s window.
+    void sampleSpeed() const;
 };
 
 } // namespace datasource

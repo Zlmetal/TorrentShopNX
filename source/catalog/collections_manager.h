@@ -40,6 +40,12 @@ CollectionMatchIndex buildMatchIndex(const std::vector<Game>& games);
 // Возвращает nullptr, если не найдено.
 const Game* matchWithIndex(const CollectionMatchIndex& index, const CollectionEntry& entry);
 
+// Обложка по title_id из встроенной таблицы resources/cover_by_title_id.json.
+// Нужна карточкам подборок, которым не нашлось игры в нашем каталоге: у них
+// нет cover, но title_id из подборки почти всегда (98%) есть в таблице.
+// Ленивая загрузка, потокобезопасно. Пустая строка, если не нашлось.
+const std::string& coverForTitleId(const std::string& title_id);
+
 class CollectionsManager {
 public:
     static CollectionsManager& instance();
