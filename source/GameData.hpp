@@ -1147,7 +1147,9 @@ inline bool writeTextFile(const std::string& path, const std::string& body) {
 // catalog is empty (e.g. language switch produced a fresh path).
 inline void seedBaiduCatalogIfNeeded() {
     auto& cfg = config::ConfigManager::instance();
-    const std::string marker = std::string(TSNX_DATA_DIR) + "/.baidu_edition_v3";
+    // Bump this marker whenever the built-in catalog changes (e.g. new covers)
+    // so existing installs re-seed it instead of keeping the stale local copy.
+    const std::string marker = std::string(TSNX_DATA_DIR) + "/.baidu_edition_v4";
     struct stat mst;
     const bool firstRun = (stat(marker.c_str(), &mst) != 0);
     if (firstRun) {
