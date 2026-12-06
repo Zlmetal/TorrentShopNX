@@ -321,7 +321,7 @@ ConfigManager::ConfigManager() {
     listen_port_ = 6882;
     last_catalog_update_date_.clear();
     install_location_ = "auto";
-    app_update_url_ = "https://api.github.com/repos/Langegen/TorrentShopNX/releases/latest";
+    app_update_url_ = DEFAULT_APP_UPDATE_URL;
     auto_app_update_ = true;
     last_app_update_check_date_.clear();
     last_emulator_manifest_check_date_.clear();
@@ -841,7 +841,12 @@ std::string ConfigManager::getAppUpdateUrl() const {
 
 std::string ConfigManager::getEffectiveAppUpdateUrl() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (app_update_url_.empty()) {
+    // Baidu edition: rewrite the upstream Langegen URL (left behind in old
+    // config.ini files) to our fork, so the in-app updater can never install
+    // the upstream rutracker build over the Baidu Pan edition. Genuine custom
+    // URLs are still respected.
+    if (app_update_url_.empty() ||
+        app_update_url_.find("api.github.com/repos/Langegen/TorrentShopNX") != std::string::npos) {
         return DEFAULT_APP_UPDATE_URL;
     }
     return app_update_url_;

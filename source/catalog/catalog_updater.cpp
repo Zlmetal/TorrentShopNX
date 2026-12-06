@@ -236,6 +236,15 @@ void CatalogUpdater::startUpdate(CatalogUpdateMode mode,
 
     brls::async([this, mode, onDone, notif, notifToken]() {
         auto& cfg = config::ConfigManager::instance();
+        // Baidu edition has no catalog_diff.json of its own: the effective diff
+        // URL falls back to the upstream rutracker diff, which would corrupt our
+        // Chinese catalog if applied. Map every diff path to a safe full download
+        // of the hosted Baidu catalog (the "quick update" button included).
+        CatalogUpdateMode effectiveMode = mode;
+        if (effectiveMode == CatalogUpdateMode::ForceDiff && cfg.getDataMode() == "baidu_pan") {
+            util::logLine("catalog_updater: baidu_pan mode, mapping diff update to full catalog update");
+            effectiveMode = CatalogUpdateMode::ForceFull;
+        }
         std::string diffUrl = cfg.getEffectiveCatalogDiffUrl();
         std::string fullUrl = cfg.getEffectiveCatalogSourceUrl();
         std::string langKey = cfg.getActiveCatalogLangKey();
@@ -244,9 +253,9 @@ void CatalogUpdater::startUpdate(CatalogUpdateMode mode,
 
         CatalogUpdateResult res;
 
-        if (mode == CatalogUpdateMode::ForceFull || was_empty) {
+        if (effectiveMode == CatalogUpdateMode::ForceFull || was_empty) {
             res = performFullUpdate(fullUrl, notifToken, notif);
-        } else if (mode == CatalogUpdateMode::ForceDiff) {
+        } else if (effectiveMode == CatalogUpdateMode::ForceDiff) {
             res = performDiffUpdate(diffUrl, langKey, notifToken, notif);
         } else { // CatalogUpdateMode::Auto
             if (cfg.shouldUpdateCatalogFull()) {

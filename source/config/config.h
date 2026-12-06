@@ -109,7 +109,9 @@ public:
     std::string getInstallLocation() const;
     void setInstallLocation(const std::string& location);
 
-    static constexpr const char* DEFAULT_APP_UPDATE_URL = "https://api.github.com/repos/Langegen/TorrentShopNX/releases/latest";
+    // Baidu edition: the in-app updater must install our fork's build, not the
+    // upstream rutracker build (which has no Baidu Pan backend / Chinese catalog).
+    static constexpr const char* DEFAULT_APP_UPDATE_URL = "https://api.github.com/repos/Zlmetal/TorrentShopNX/releases/latest";
     static constexpr const char* APP_VERSION = "2.30"; // Keep in sync with Makefile APP_VERSION
 
     std::string getAppUpdateUrl() const;
