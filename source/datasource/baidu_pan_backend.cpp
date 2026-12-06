@@ -47,13 +47,6 @@ const char* const DL_UA =
     "JSbridge4.4.0;jointBridge;1.1.0;";
 const char* const DEV = "34BC1A38C787A4453CC5FEA538429213|0";
 
-// On Switch, concurrent libcurl transfers race on newlib's global stdio
-// recursive lock: _fwrite_r -> rmutexLock -> mutexLock -> svcBreak(1), which
-// is an uncatchable 0xCA8 abort (confirmed by symbolized crash reports).
-// Serializing every curl_easy_perform in this backend keeps that lock
-// single-threaded. Cost: one transfer at a time, but no crash and progress.
-static std::mutex g_curl_io_mutex;
-
 std::string lowerCopy(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
@@ -421,13 +414,7 @@ public:
             curl_easy_setopt(curl_, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
         }
 
-        // Serialize the actual transfer: concurrent libcurl writes race on newlib's
-        // global stdio lock (see g_curl_io_mutex comment at top of file).
-        CURLcode res;
-        {
-            std::lock_guard<std::mutex> ioLock(g_curl_io_mutex);
-            res = curl_easy_perform(curl_);
-        }
+        CURLcode res = curl_easy_perform(curl_);
         if (res == CURLE_ABORTED_BY_CALLBACK || (cancel && cancel->load()) || g_appExiting.load()) {
             curl_slist_free_all(headers);
             err = "cancelled";
@@ -663,11 +650,22 @@ static BlockFetchResult downloadRange(const std::string& url,
             return sz * nmemb;
         };
 
+        // CRITICAL: curl_easy_setopt is variadic. Passing a captureless lambda
+        // straight through `...` does NOT decay to a function pointer — va_arg
+        // reads garbage and curl silently falls back to default fwrite(), which
+        // then treats WRITEDATA (&ctx, a small stack struct) as a FILE* and
+        // crashes in _fwrite_r -> rmutexLock -> svcBreak(1) (0xCA8). Always
+        // decay to a typed function pointer variable first.
+        using WriteCb = size_t (*)(void*, size_t, size_t, void*);
+        WriteCb writeFn = writeCb;
+        using HeaderCb = size_t (*)(void*, size_t, size_t, void*);
+        HeaderCb headerFn = headerCb;
+
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeFn);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
-        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerCb);
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerFn);
         curl_easy_setopt(curl, CURLOPT_HEADERDATA, &rc);
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
         // demo fetch_range() uses timeout=90 for byte ranges.
@@ -686,13 +684,7 @@ static BlockFetchResult downloadRange(const std::string& url,
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, baiduXferInfoCb);
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<void*>(static_cast<const void*>(cancel)));
 
-        // Serialize the actual transfer: concurrent libcurl writes race on newlib's
-        // global stdio lock (see g_curl_io_mutex comment at top of file).
-        CURLcode res;
-        {
-            std::lock_guard<std::mutex> ioLock(g_curl_io_mutex);
-            res = curl_easy_perform(curl);
-        }
+        CURLcode res = curl_easy_perform(curl);
         long httpCode = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
         curl_slist_free_all(headers);
