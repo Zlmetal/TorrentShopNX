@@ -7,6 +7,7 @@
 #include "StorageTabView.hpp"
 #include "QrCodeView.hpp"
 #include "../datasource/baidu_login.h"
+#include "../datasource/baidu_pan_backend.h"
 #include "RetroUpdateDialog.hpp"
 #include "BugReportFlow.hpp"
 #include "VirtualKeyboard.hpp"
@@ -1259,6 +1260,39 @@ brls::View* SettingsTab::buildDownloadsTab() {
         return true;
     });
     box->addView(baiduLoginCell);
+
+    // One-shot janitor for copies left on the drive. Every download transfers
+    // into /NS游戏中转/TSNX_<ts>_<rnd>; a crash or a hard power-off leaves that
+    // folder behind, so give the user a button instead of manual drive cleanup.
+    auto* baiduCleanCell = new brls::DetailCell();
+    baiduCleanCell->setText("app/settings/baidu_clean_transit"_i18n);
+    baiduCleanCell->setDetailText("app/settings/baidu_clean_transit_desc"_i18n);
+    baiduCleanCell->registerClickAction([alive = aliveToken_](brls::View*) {
+        if (!alive || !*alive) return true;
+        if (!datasource::baiduHasCredentials()) {
+            brls::Application::notify("app/settings/baidu_clean_transit_no_creds"_i18n);
+            return true;
+        }
+        brls::Application::notify("app/settings/baidu_clean_transit_running"_i18n);
+        // cleanTransitDir does blocking HTTPS against Baidu, so it must not run
+        // on the UI thread.
+        brls::async([alive]() {
+            bool removed = false;
+            std::string err;
+            const bool ok = datasource::BaiduPanBackend::cleanTransitDir(removed, err);
+            brls::sync([alive, ok, err]() {
+                if (!alive || !*alive) return;
+                if (ok) {
+                    brls::Application::notify("app/settings/baidu_clean_transit_done"_i18n);
+                } else {
+                    brls::Application::notify(
+                        brls::getStr("app/settings/baidu_clean_transit_fail", err));
+                }
+            });
+        });
+        return true;
+    });
+    box->addView(baiduCleanCell);
 
     const auto serverVis = (initialMode == 0) ? brls::Visibility::VISIBLE : brls::Visibility::GONE;
     remoteUrlCell->setVisibility(serverVis);

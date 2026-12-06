@@ -11,8 +11,31 @@ BackendDataSource::BackendDataSource(BackendType backend_type, const BackendConf
     ensureBackend();
 }
 
+// The backend's close() is the ONLY thing that removes the transferred copy on
+// the Baidu drive. Several call sites just drop their shared_ptr/unique_ptr
+// without ever calling close(), so the destructor has to do it — otherwise
+// every finished or cancelled download leaves a folder behind on the drive.
+BackendDataSource::~BackendDataSource() {
+    try {
+        if (backend_) {
+            backend_->close();
+        }
+    } catch (const std::exception& e) {
+        util::logLine(std::string("backend-ds: destructor close failed: ") + e.what());
+    } catch (...) {
+        util::logLine("backend-ds: destructor close failed (unknown exception)");
+    }
+}
+
 void BackendDataSource::setConfig(const BackendConfig& cfg) {
     cfg_ = cfg;
+    // Close before dropping: reset() alone would leak the drive-side copy.
+    if (backend_) {
+        try {
+            backend_->close();
+        } catch (...) {
+        }
+    }
     backend_.reset();
     ensureBackend();
 }

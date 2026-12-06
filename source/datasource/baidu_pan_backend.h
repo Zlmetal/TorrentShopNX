@@ -62,6 +62,16 @@ public:
     /// Extract the ?pwd=... value from a share URL; empty string if absent.
     static std::string extractPwd(const std::string& url);
 
+    /// Delete the whole transit folder "/NS游戏中转" (and everything inside it)
+    /// on the drive. Used by Settings -> "clean transit files".
+    /// Every file under that folder is a transient copy created by this app
+    /// (each download makes its own TSNX_<ts>_<rnd> subfolder), never user data,
+    /// so wiping the parent is safe.
+    /// `removed` reports whether the drive actually deleted something; a
+    /// missing folder counts as success with removed == false.
+    /// Returns false on any error; `err` is credential-free.
+    static bool cleanTransitDir(bool& removed, std::string& err);
+
     /// List a share's entries WITHOUT transferring/downloading anything.
     /// Only verify(POST) + share-page file_list parsing are performed.
     /// `err` receives a human-readable error (never contains credentials).

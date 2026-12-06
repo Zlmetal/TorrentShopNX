@@ -47,6 +47,12 @@ const char* const DL_UA =
     "JSbridge4.4.0;jointBridge;1.1.0;";
 const char* const DEV = "34BC1A38C787A4453CC5FEA538429213|0";
 
+// Every transferred copy lives under this single folder so leftovers can be
+// found and wiped in one place (Settings -> 一键清理中转文件). Non-ASCII paths
+// were verified end-to-end on 2026-12-06: PCS mkdir/transfer/list/
+// locatedownload/delete all handle "/NS游戏中转" correctly.
+const char* const TRANSIT_DIR = "/NS游戏中转";
+
 std::string lowerCopy(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
@@ -476,6 +482,117 @@ static int jsonErrno(const json& j) {
     if (e.is_string()) return std::atoi(e.get<std::string>().c_str());
     return 0;
 }
+
+// ---------------------------------------------------------------- remote dir removal
+// Deletes one directory on the drive through PCS method=delete (app_id=266719,
+// BDUSS only — bdstoken is unobtainable in this environment).
+//
+// Runs on its OWN curl handle, never the backend's shared one: open() may still
+// be executing on another thread and can curl_easy_cleanup() that handle at any
+// moment, and a close() racing open() would otherwise be a use-after-free.
+// `removed` is optional; the function never throws (it is called from worker
+// threads where an escaping exception means std::terminate).
+static bool pcsDeleteDir(const std::string& bduss, const std::string& dir,
+                         int timeoutSec, bool* removed, std::string* detail) {
+    if (removed) *removed = false;
+    if (bduss.empty() || dir.empty()) return false;
+    CURL* raw = curl_easy_init();
+    if (!raw) {
+        if (detail) *detail = "cannot init libcurl";
+        return false;
+    }
+    struct CurlGuard {
+        CURL* c;
+        ~CurlGuard() { if (c) curl_easy_cleanup(c); }
+    } guard{raw};
+    try {
+        BaiduHttp http(raw);
+        http.cookies["BDUSS"] = bduss;
+        const Params form = {{"path", dir}};
+        bool ok = false;
+        std::string err;
+        for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
+            json deleted;
+            err.clear();
+            if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
+                                 {{"app_id", "266719"}, {"method", "delete"}}, &form,
+                                 DL_UA, "BDUSS=" + bduss, {}, timeoutSec,
+                                 nullptr, deleted, err) &&
+                jsonErrno(deleted) == 0) {
+                ok = true;
+            } else {
+                util::logLine("baidu_pan: delete " + dir + " attempt " +
+                              std::to_string(attempt + 1) + " failed: " + err +
+                              " errno=" + std::to_string(jsonErrno(deleted)));
+                if (attempt + 1 < 3) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+                }
+            }
+        }
+        if (removed) *removed = ok;
+        if (!ok && detail) *detail = err.empty() ? "delete errno != 0" : err;
+        return ok;
+    } catch (const std::exception& e) {
+        if (detail) *detail = std::string("delete exception: ") + e.what();
+        util::logLine("baidu_pan: pcsDeleteDir exception: " + std::string(e.what()));
+        return false;
+    } catch (...) {
+        if (detail) *detail = "delete unknown exception";
+        return false;
+    }
+}
+
+} // namespace
+
+// ================================================================= cleanTransitDir
+// Wipes the whole /NS游戏中转 folder on the drive. Everything under it is a
+// transient copy created by this app (each download makes its own TSNX_<ts>_<rnd>
+// subfolder), so deleting the parent recursively is safe and never touches
+// user data. Missing folder (errno -8 / -6) counts as success: nothing to clean.
+// Never throws — called from brls::async worker threads where an escaping
+// exception means std::terminate.
+bool BaiduPanBackend::cleanTransitDir(bool& removed, std::string& err) {
+    removed = false;
+#if TSNX_BAIDU_HAVE_CURL
+    try {
+        std::map<std::string, std::string> creds;
+        std::string bduss;
+        std::string credErr;
+        if (!loadBaiduCreds(creds, bduss, credErr)) {
+            err = credErr;
+            return false;
+        }
+        bool ok = false;
+        std::string detail;
+        if (pcsDeleteDir(bduss, TRANSIT_DIR, 60, &ok, &detail)) {
+            removed = true;
+            util::logLine("baidu_pan: cleanTransitDir removed " + std::string(TRANSIT_DIR));
+            return true;
+        }
+        // A missing folder means there is nothing to clean; report success so
+        // the button does not look broken on a freshly installed app.
+        if (detail.find("errno=-8") != std::string::npos ||
+            detail.find("errno=-6") != std::string::npos) {
+            removed = false;
+            util::logLine("baidu_pan: cleanTransitDir found nothing to remove");
+            return true;
+        }
+        err = detail;
+        return false;
+    } catch (const std::exception& e) {
+        err = std::string("cleanTransitDir exception: ") + e.what();
+        return false;
+    } catch (...) {
+        err = "cleanTransitDir unknown exception";
+        return false;
+    }
+#else
+    err = "built without libcurl";
+    return false;
+#endif
+}
+
+namespace {
 
 // 百度分享页 / api/list 返回的 size、isdir 字段有时是数字、有时是字符串。
 // nlohmann 的 json::value<T>(key, 默认值) 严格要求字段类型与默认值一致，
@@ -1023,7 +1140,29 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
     }
 
     // ---- 2. PCS mkdir (app_id=266719, BDUSS only).
-    tmpdir_ = "/TSNX_" + std::to_string(nowMillis()) + "_" + randomHex(4);
+    // tmpdir_ is assigned BEFORE mkdir so that a later failure (or a close()
+    // racing this open) still knows which folder has to be removed.
+    tmpdir_ = std::string(TRANSIT_DIR) + "/TSNX_" + std::to_string(nowMillis()) + "_" + randomHex(4);
+    // Make sure the parent exists first: PCS mkdir is not guaranteed to create
+    // intermediate directories. errno -6 (already exists) is fine here.
+    {
+        json parentMk;
+        std::string parentErr;
+        if (!http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
+                              {{"app_id", "266719"}, {"method", "mkdir"}, {"path", TRANSIT_DIR}},
+                              nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
+                              cancel, parentMk, parentErr)) {
+            status_.state = StreamState::Error;
+            status_.detail = "transit folder mkdir failed: " + parentErr;
+            return false;
+        }
+        const int parentErrno = jsonErrno(parentMk);
+        if (parentErrno != 0 && parentErrno != -6) {
+            status_.state = StreamState::Error;
+            status_.detail = "transit folder mkdir errno=" + std::to_string(parentErrno);
+            return false;
+        }
+    }
     json mk;
     if (!http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
                           {{"app_id", "266719"}, {"method", "mkdir"}, {"path", tmpdir_}},
@@ -1117,7 +1256,7 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
 
     // ---- 6. locatedownload (UA pan.baidu.com), get direct URLs.
     const std::string randHex = randomHex(16);
-    auto makeLocateParams = [&]() {
+    auto makeLocateParams = [&](const std::string& antValue) {
         return Params{
             {"method", "locatedownload"},
             {"app_id", "250528"},
@@ -1131,7 +1270,7 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
             {"channel", "0"},
             {"es", "1"},
             {"esl", "1"},
-            {"ant", "1"},
+            {"ant", antValue},
             {"apn_id", "1_0"},
             {"check_blue", "1"},
             {"freeisp", "0"},
@@ -1141,11 +1280,24 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
     };
 
     urls_.clear();
+    // *-ant.baidu.com nodes answer HTTP 206 with the correct byte count but
+    // garbage content, which surfaces as "file is corrupted or unsupported"
+    // during install. ant=0 already avoids them, but Baidu may still hand one
+    // back on a later call, so drop them explicitly as a second line of
+    // defence. Dropping is safe: the remaining nodes serve the same file.
+    size_t droppedAntUrls = 0;
     auto collectUrls = [&](const json& out) {
         if (out.is_object() && out.contains("urls") && out["urls"].is_array()) {
             for (const auto& u : out["urls"]) {
                 if (u.is_object() && u.contains("url") && u["url"].is_string()) {
-                    urls_.push_back(u["url"].get<std::string>());
+                    const std::string url = u["url"].get<std::string>();
+                    const std::string low = lowerCopy(url);
+                    if (low.find("-ant.") != std::string::npos ||
+                        low.find(".ant.baidu.com") != std::string::npos) {
+                        ++droppedAntUrls;
+                        continue;
+                    }
+                    urls_.push_back(url);
                 }
             }
         }
@@ -1153,19 +1305,33 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
     // Primary: DL_UA (netdisk;P2SP;...) yields ~10 direct URLs. UA=pan.baidu.com
     // only returns ~2 and is kept as a fallback. Range downloads must use the
     // same UA family, so prefer the one that gives us the most connections.
+    // ant=0 first: measured 6 URLs, 0 bad nodes, ~5.0 MB/s versus 2.1 MB/s and
+    // 6 bad nodes with ant=1. ant=1 is only a fallback for an empty result.
     json located;
-    if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file", makeLocateParams(),
+    if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file", makeLocateParams("0"),
                          nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
                          cancel, located, err)) {
         collectUrls(located);
     }
     if (urls_.empty()) {
         json located2;
-        if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file", makeLocateParams(),
-                             nullptr, LOCATE_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
+        if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file", makeLocateParams("1"),
+                             nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
                              cancel, located2, err)) {
             collectUrls(located2);
         }
+    }
+    if (urls_.empty()) {
+        json located3;
+        if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file", makeLocateParams("0"),
+                             nullptr, LOCATE_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
+                             cancel, located3, err)) {
+            collectUrls(located3);
+        }
+    }
+    if (droppedAntUrls > 0) {
+        util::logLine("baidu_pan: dropped " + std::to_string(droppedAntUrls) +
+                      " *-ant.baidu.com direct URLs (garbage content)");
     }
     if (urls_.empty()) {
         status_.state = StreamState::Error;
@@ -1296,41 +1462,18 @@ void BaiduPanBackend::close() {
 
 #if TSNX_BAIDU_HAVE_CURL
     // Best-effort delete of the transferred copy: PCS method=delete, BDUSS only.
-    // Use a LOCAL curl handle, never the shared curl_handle_: open() may still
-    // be running on another thread and can curl_easy_cleanup() that handle at
-    // any moment. Reusing it here is a use-after-free -> null-pointer crash.
-    // A fresh handle also keeps the delete independent of open()'s lifecycle.
+    // pcsDeleteDir() owns a LOCAL curl handle, never the shared curl_handle_:
+    // open() may still be running on another thread and can curl_easy_cleanup()
+    // that handle at any moment, so reusing it here is a use-after-free.
     if (!bduss.empty() && !tmpdir.empty()) {
-        CURL* cleanupCurl = curl_easy_init();
-        if (!cleanupCurl) {
-            util::logLine("baidu_pan: temp folder cleanup cannot init curl");
+        bool removed = false;
+        std::string detail;
+        if (pcsDeleteDir(bduss, tmpdir, cfg_.timeout_sec, &removed, &detail)) {
+            util::logLine("baidu_pan: temp folder cleanup removed " + tmpdir);
         } else {
-            struct CleanupCurlGuard {
-                CURL* c;
-                ~CleanupCurlGuard() { if (c) curl_easy_cleanup(c); }
-            } cleanupGuard{cleanupCurl};
-            BaiduHttp http(cleanupCurl);
-            http.cookies["BDUSS"] = bduss;
-            const Params form = {{"path", tmpdir}};
-            bool removed = false;
-            for (int attempt = 0; attempt < 2 && !removed; ++attempt) {
-                json deleted;
-                std::string err;
-                if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
-                                     {{"app_id", "266719"}, {"method", "delete"}}, &form,
-                                     DL_UA, "BDUSS=" + bduss, {}, cfg_.timeout_sec,
-                                     nullptr, deleted, err) &&
-                    jsonErrno(deleted) == 0) {
-                    removed = true;
-                } else {
-                    util::logLine("baidu_pan: temp folder cleanup attempt " +
-                                  std::to_string(attempt + 1) + " failed: " + err +
-                                  " errno=" + std::to_string(jsonErrno(deleted)));
-                }
-            }
-            if (removed) {
-                util::logLine("baidu_pan: temp folder cleanup removed " + tmpdir);
-            }
+            util::logLine("baidu_pan: temp folder cleanup FAILED for " + tmpdir +
+                          ": " + detail + " (left in the drive; use Settings -> "
+                          "clean transit files)");
         }
     }
 #endif

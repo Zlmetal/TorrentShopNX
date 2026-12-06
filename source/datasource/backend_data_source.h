@@ -10,7 +10,11 @@ namespace datasource {
 class BackendDataSource : public IDataSource {
 public:
     BackendDataSource(BackendType backend_type, const BackendConfig& cfg);
-    ~BackendDataSource() override = default;
+    // Must NOT be `= default`: the backend's close() is what removes the
+    // temporary copy on the Baidu drive. Several call sites only drop their
+    // shared_ptr/unique_ptr without ever calling close(), and an implicit
+    // destructor would let that copy leak on the drive forever.
+    ~BackendDataSource() override;
 
     void setConfig(const BackendConfig& cfg);
 
