@@ -2,22 +2,44 @@
 
 <img src="resources/icon/icon.png" alt="TorrentShopNX 标志" width="120"/>
 
-# TorrentShopNX
+# TorrentShopNX · 百度网盘版
 
-**适用于 Nintendo Switch 的 BitTorrent 客户端、游戏与复古游戏目录及流式直装工具**
+**适用于 Nintendo Switch 的百度网盘游戏目录与流式直装工具（TorrentShopNX 的中文 fork）**
 
-[![下载最新版本](https://img.shields.io/badge/下载-最新版本-2ea44f?style=for-the-badge&logo=nintendo-switch&logoColor=white)](https://github.com/Langegen/TorrentShopNX/releases/latest)
+[![下载百度网盘版](https://img.shields.io/badge/下载-百度网盘版_NRO-2ea44f?style=for-the-badge&logo=nintendo-switch&logoColor=white)](https://github.com/Zlmetal/TorrentShopNX/releases/download/baidu-backend-latest/TorrentShopNX.nro)
 
-[![GitHub 发布版本](https://img.shields.io/github/v/release/Langegen/TorrentShopNX?color=blue&label=版本)](https://github.com/Langegen/TorrentShopNX/releases/latest)
-[![GitHub 下载量](https://img.shields.io/github/downloads/Langegen/TorrentShopNX/total?color=success&label=下载量)](https://github.com/Langegen/TorrentShopNX/releases)
+[![GitHub 发布版本](https://img.shields.io/github/v/release/Zlmetal/TorrentShopNX?color=blue&label=版本)](https://github.com/Zlmetal/TorrentShopNX/releases/latest)
 [![许可证](https://img.shields.io/badge/许可证-GPL--3.0-orange)](LICENSE)
-[![平台](https://img.shields.io/badge/平台-Nintendo%20Switch-e60012?logo=nintendoswitch&logoColor=white)](https://github.com/Langegen/TorrentShopNX)
+[![平台](https://img.shields.io/badge/平台-Nintendo%20Switch-e60012?logo=nintendoswitch&logoColor=white)](https://github.com/Zlmetal/TorrentShopNX)
 [![UI 引擎](https://img.shields.io/badge/UI-Borealis-8a2be2)](https://github.com/natinusala/borealis)
 
 [🇷🇺 Русский](README.md) | [🇬🇧 English](README.en.md) | **🇨🇳 简体中文**
 
 ---
 </div>
+
+## 🔀 这是什么
+
+本仓库是 [Langegen/TorrentShopNX](https://github.com/Langegen/TorrentShopNX) 的 **fork**，在原版 BitTorrent 引擎之外增加了一条完整的 **百度网盘下载安装链路**，并把游戏目录换成中文源。
+
+- **6313 款中文游戏目录内置**，开机默认加载本仓库自己的目录，不再被上游在线更新覆盖；每天由 GitHub Actions 定时同步源表。
+- **扫码登录百度网盘**：设置页切换下载传输引擎为「百度网盘」后，用手机百度 App 扫码即可，凭据存本机。
+- **转存 + 满速流式直装**：点击游戏 → 拉取分享文件列表 → 确认后转存到自己网盘 → 直接流式安装 NSP / XCI / 更新 / DLC，装完自动清理副本，不需要电脑或外部服务器。
+- **中文封面图床**：[`Zlmetal/tsnx-covers`](https://github.com/Zlmetal/tsnx-covers) 自建 368×600 竖版封面，目录封面覆盖率约 85%。
+- 移植游戏在名称与简介中带【移植】标记。
+
+> [!NOTE]
+> 百度网盘链路依赖你自己的百度账号与分享链接；SVIP 账号可获得更高下载速度。**本 fork 尚未在 Switch 真机上完整验证**，欢迎提 issue 反馈。
+
+## 🚀 快速开始（百度网盘版）
+
+1. 从 [Release `baidu-backend-latest`](https://github.com/Zlmetal/TorrentShopNX/releases/tag/baidu-backend-latest) 下载 `TorrentShopNX.nro`。
+2. 放到 SD 卡 `sdmc:/switch/TorrentShopNX/TorrentShopNX.nro`。
+3. **按住 `R` 键**从任意已安装游戏启动 Homebrew Menu（完整内存模式），再启动 TorrentShopNX。
+4. 进入设置 → 下载传输引擎 → 选「百度网盘」→ 点「百度扫码登录」用手机百度 App 扫码。
+5. 打开游戏目录，点任意游戏 → 获取文件列表 → 确认转存 → 自动下载并安装。
+
+---
 
 **TorrentShopNX** 是一款面向 Nintendo Switch 的一体化自制软件，集大型游戏目录、内置高性能 BitTorrent 客户端、即时流式安装、覆盖 20 个平台的 8,200 多款复古游戏目录、模拟器与 BIOS 管理器，以及带内置归档工具的双栏文件管理器于一体。无需电脑或外部服务器，即可在主机上查找、下载和安装游戏、更新、DLC 与复古 ROM。
 
@@ -146,7 +168,7 @@
 ## 🚀 快速开始与安装
 
 ### 1. 下载
-从[发布页面](https://github.com/Langegen/TorrentShopNX/releases/latest)下载最新的 `TorrentShopNX.nro`，或点击本页顶部的下载按钮。
+从[发布页面](https://github.com/Zlmetal/TorrentShopNX/releases/tag/baidu-backend-latest)下载最新的 `TorrentShopNX.nro`，或点击本页顶部的下载按钮。
 
 ### 2. 复制到 SD 卡
 将 `TorrentShopNX.nro` 放到 SD 卡的以下路径：

@@ -2,24 +2,46 @@
 
 <img src="resources/icon/icon.png" alt="TorrentShopNX Logo" width="120"/>
 
-# TorrentShopNX
+# TorrentShopNX · Baidu Pan Edition
 
-**BitTorrent client, game & retro console catalog with direct stream installation for Nintendo Switch**
+**Baidu Pan game catalog and direct stream installer for Nintendo Switch (Chinese fork)**
 
-[![Download Latest Release](https://img.shields.io/badge/Download-Latest_Release-2ea44f?style=for-the-badge&logo=nintendo-switch&logoColor=white)](https://github.com/Langegen/TorrentShopNX/releases/latest)
+[![Download Baidu Pan NRO](https://img.shields.io/badge/Download-Baidu_Pan_NRO-2ea44f?style=for-the-badge&logo=nintendo-switch&logoColor=white)](https://github.com/Zlmetal/TorrentShopNX/releases/download/baidu-backend-latest/TorrentShopNX.nro)
 [![Switch to Russian](https://img.shields.io/badge/Language-Русский-0969da?style=for-the-badge&logo=googletranslate&logoColor=white)](README.md)
 [![简体中文](https://img.shields.io/badge/Language-Simplified_Chinese-de2910?style=for-the-badge&logo=googletranslate&logoColor=white)](README.zh-CN.md)
 
-[![GitHub Release](https://img.shields.io/github/v/release/Langegen/TorrentShopNX?color=blue&label=Release)](https://github.com/Langegen/TorrentShopNX/releases/latest)
-[![GitHub Downloads](https://img.shields.io/github/downloads/Langegen/TorrentShopNX/total?color=success&label=Downloads)](https://github.com/Langegen/TorrentShopNX/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/Zlmetal/TorrentShopNX?color=blue&label=Release)](https://github.com/Zlmetal/TorrentShopNX/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0-orange)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Nintendo%20Switch-e60012?logo=nintendoswitch&logoColor=white)](https://github.com/Langegen/TorrentShopNX)
+[![Platform](https://img.shields.io/badge/Platform-Nintendo%20Switch-e60012?logo=nintendoswitch&logoColor=white)](https://github.com/Zlmetal/TorrentShopNX)
 [![UI Engine](https://img.shields.io/badge/UI-Borealis-8a2be2)](https://github.com/natinusala/borealis)
 
 [🇷🇺 Русский](README.md) | **🇬🇧 English** | [🇨🇳 简体中文](README.zh-CN.md)
 
 ---
 </div>
+
+## 🔀 What this fork is
+
+This repository is a **fork** of [Langegen/TorrentShopNX](https://github.com/Langegen/TorrentShopNX) that adds a complete **Baidu Pan download-and-install pipeline** on top of the original BitTorrent engine, and swaps the game catalog for a Chinese source.
+
+- **Built-in catalog of 6313 Chinese-titled games**, loaded by default and locked to this fork so upstream online updates cannot overwrite it. A scheduled GitHub Actions job re-syncs the source table daily.
+- **Baidu Pan QR-code login**: switch the download engine to "百度网盘" in Settings, then scan with the Baidu mobile app. Credentials stay on the console.
+- **Transfer + full-speed stream install**: pick a game → fetch the share file list → confirm the transfer to your own drive → stream-install NSP / XCI / updates / DLC directly, then clean up the temporary copy automatically. No PC or external server needed.
+- **Chinese cover image host**: [`Zlmetal/tsnx-covers`](https://github.com/Zlmetal/tsnx-covers) serves 368×600 portrait covers, bringing catalog cover coverage to roughly 85%.
+- Ported titles are marked with 【移植】 in the name and description.
+
+> [!NOTE]
+> The Baidu Pan pipeline relies on your own Baidu account and share links; SVIP accounts download faster. **This fork has not been fully verified on real Switch hardware yet** — issues are welcome.
+
+## 🚀 Quick start (Baidu Pan Edition)
+
+1. Download `TorrentShopNX.nro` from [release `baidu-backend-latest`](https://github.com/Zlmetal/TorrentShopNX/releases/tag/baidu-backend-latest).
+2. Copy it to `sdmc:/switch/TorrentShopNX/TorrentShopNX.nro`.
+3. **Hold `R`** and launch any installed game to open the Homebrew Menu in full-memory mode, then start TorrentShopNX.
+4. Settings → download engine → "百度网盘" → "百度扫码登录", then scan with the Baidu mobile app.
+5. Open the catalog, pick a game → fetch the file list → confirm the transfer → it downloads and installs automatically.
+
+---
 
 **TorrentShopNX** is an all-in-one homebrew application for Nintendo Switch combining an extensive game catalog, a built-in high-performance BitTorrent client, direct on-the-fly stream installation, an 8,200+ retro games catalog for 20 platforms, an emulator & BIOS manager, and a dual-pane file manager with built-in archive tools. It enables you to discover, download, and install games, updates, DLCs, and retro ROMs directly onto your console without requiring a PC or external servers.
 
@@ -148,7 +170,7 @@
 ## 🚀 Quick Start & Installation
 
 ### 1. Download
-Download the latest `TorrentShopNX.nro` from the [Releases](https://github.com/Langegen/TorrentShopNX/releases/latest) page or click the download button at the top of this page.
+Download the latest `TorrentShopNX.nro` from the [Releases](https://github.com/Zlmetal/TorrentShopNX/releases/tag/baidu-backend-latest) page or click the download button at the top of this page.
 
 ### 2. Copy to SD Card
 Place `TorrentShopNX.nro` onto your SD card at the following path:
