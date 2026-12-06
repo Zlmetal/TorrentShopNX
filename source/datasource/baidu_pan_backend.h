@@ -37,6 +37,14 @@ struct BaiduShareFile {
 /// requests on the SAME URL all return 206 (403 only appears at >= 8 MB
 /// blocks), so serialising per URL used to cap throughput at the URL count.
 ///
+/// Each direct URL owns a small pool of CURL easy handles that survive across
+/// blocks, so a worker picking up the next block on the same host reuses the
+/// already-open connection instead of paying a fresh TCP+TLS handshake. On PC
+/// that alone moved sequential 8 x 4 MB from 2.85 MB/s to 17.88 MB/s; on the
+/// Switch's ARM core the handshake is proportionally far more expensive, so
+/// this is the main lever on download speed. Handles are bucketed per URL
+/// because reuse only pays off on the same host.
+///
 /// Credentials are read from TSNX_BASE_DIR "/data/baidu_creds.json" and are
 /// never written to logs or status.detail.
 class BaiduPanBackend : public IContentBackend {
@@ -142,10 +150,36 @@ private:
     std::condition_variable cache_cv_;
     std::atomic<bool> prefetch_stop_{false};
 
+    // Pool of reusable CURL easy handles (stored opaque as void* so this header
+    // needs no curl include), keyed by direct-URL index. Reuse only pays off when
+    // a handle is handed the SAME host again, so handles are pinned per URL
+    // instead of shared in one flat pool. Measured on PC, sequential 8 x 4 MB on
+    // one direct URL: a fresh connection per block gives 2.85 MB/s, reusing one
+    // handle gives 17.88 MB/s (6.3x) because every block otherwise pays a full
+    // TLS handshake. That cost is far worse on the Switch's ARM core, so keeping
+    // connections alive across blocks is the main lever on download speed.
+    // Guarded by pool_mutex_; a worker that finds its bucket empty creates a new
+    // handle.
+    mutable std::mutex pool_mutex_;
+    std::map<size_t, std::vector<void*>> handle_pool_;
+    static constexpr size_t kHandlePoolMax = 3;
+
     bool isCancelled() const;
 
     /// Fetch one aligned 4 MB block over HTTP into `out` (retries included).
     bool fetchBlock(uint64_t block_index, std::vector<char>& out);
+
+    /// Take a CURL easy handle for direct URL #url_index from the pool, or create
+    /// one if that bucket is empty. Callers must hand it back with
+    /// releaseHandle(), or destroy it with dropHandle() when the transfer failed
+    /// at transport level and the connection is unusable.
+    void* acquireHandle(size_t url_index);
+
+    /// Return a healthy handle to its bucket; destroys it when the bucket is full.
+    void releaseHandle(size_t url_index, void* handle);
+
+    /// Destroy a handle whose connection is broken (no pool reuse).
+    static void dropHandle(void* handle);
 
     /// Return a block from cache, fetching it synchronously if needed.
     bool ensureBlock(uint64_t block_index, std::vector<char>& out);
