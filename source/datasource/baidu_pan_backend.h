@@ -108,7 +108,7 @@ private:
 
     std::atomic<const std::atomic<bool>*> cancel_flag_{nullptr};
     ReadFailureKind last_failure_ = ReadFailureKind::None;
-    std::atomic<int> speed_kbps_{-1};
+    mutable std::atomic<int> speed_kbps_{-1};
 
     // Network-throughput sampler. speed_kbps_ used to be computed from a
     // single read() call's wall time, which explodes whenever the block came
@@ -118,8 +118,8 @@ private:
 
     std::atomic<uint64_t> net_bytes_total_{0};
     mutable std::mutex speed_mutex_;
-    std::chrono::steady_clock::time_point speed_sample_at_{};
-    uint64_t speed_sample_bytes_ = 0;
+    mutable std::chrono::steady_clock::time_point speed_sample_at_{};
+    mutable uint64_t speed_sample_bytes_ = 0;
 
     // Bounded prefetch window (guarded by mutex_ / cache_cv_).
     std::map<uint64_t, std::vector<char>> cache_;
