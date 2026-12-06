@@ -98,7 +98,6 @@ private:
     bool opened_ = false;
 
     std::vector<std::string> urls_;      // direct download URLs from locatedownload
-    std::vector<std::unique_ptr<std::mutex>> url_mutexes_;  // one lock per URL
     std::vector<RemoteFile> files_;      // files collected after transfer
     std::string target_path_;            // remote path of the selected file
     uint64_t total_size_ = 0;

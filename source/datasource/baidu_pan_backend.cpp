@@ -941,21 +941,22 @@ bool BaiduPanBackend::fetchBlock(uint64_t blockIndex, std::vector<char>& out) {
     return false;
 #else
     std::string url;
-    std::mutex* urlMutex = nullptr;
     const std::atomic<bool>* cancel = nullptr;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         if (!opened_ || urls_.empty()) return false;
-        const size_t idx = static_cast<size_t>(blockIndex % urls_.size());
-        url = urls_[idx];
-        urlMutex = url_mutexes_[idx].get();
+        url = urls_[static_cast<size_t>(blockIndex % urls_.size())];
         cancel = cancel_flag_.load(std::memory_order_acquire);
     }
     if (isCancelled() || (cancel && cancel->load())) return false;
 
-    // One request at a time per direct URL (concurrent reuse => HTTP 403).
-    std::lock_guard<std::mutex> urlLock(*urlMutex);
-    if (isCancelled()) return false;
+    // No per-URL lock: measured 2/3/4/8 concurrent range requests on the SAME
+    // direct URL all return 206 with correct bytes (zero 403 over thousands of
+    // 4 MB blocks). The old "concurrent reuse => HTTP 403" assumption was wrong
+    // and serialised every URL to one request, capping throughput at the URL
+    // count. The 0xCA8 crash this was once blamed on came from a different
+    // cause: curl_easy_setopt receiving a lambda that did not decay to a
+    // function pointer (see downloadRange below).
 
     const uint64_t start = blockIndex * static_cast<uint64_t>(kBlockSize);
     uint64_t end = start + static_cast<uint64_t>(kBlockSize) - 1;
@@ -1058,7 +1059,6 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
     status_.detail.clear();
     opened_ = false;
     urls_.clear();
-    url_mutexes_.clear();
     files_.clear();
     cache_.clear();
     in_flight_.clear();
@@ -1394,9 +1394,6 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
         status_.detail = "locatedownload returned no direct URLs";
         return false;
     }
-    url_mutexes_.clear();
-    for (size_t i = 0; i < urls_.size(); ++i) url_mutexes_.push_back(std::make_unique<std::mutex>());
-
     status_.state = StreamState::StreamingOrInstalling;
     status_.total_size = total_size_;
     status_.detail.clear();
@@ -1570,7 +1567,6 @@ void BaiduPanBackend::close() {
         }
         opened_ = false;
         urls_.clear();
-        url_mutexes_.clear();
         files_.clear();
         cache_.clear();
         in_flight_.clear();
