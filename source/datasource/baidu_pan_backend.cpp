@@ -367,7 +367,8 @@ public:
                  int timeoutSec,
                  const std::atomic<bool>* cancel,
                  HttpResponse& out,
-                 std::string& err) {
+                 std::string& err,
+                 bool acceptHttpError = false) {
         if (!curl_) { err = "libcurl handle unavailable"; return false; }
         const std::string full = appendParams(url, params);
 
@@ -440,18 +441,23 @@ public:
         out.contentRange = std::move(ctx.contentRange);
         if (out.httpCode >= 400) {
             err = "HTTP " + std::to_string(out.httpCode);
-            return false;
+            return acceptHttpError;
         }
         return true;
     }
 
+    // acceptHttpError: keep parsing the JSON body even when the status is 4xx.
+    // PCS answers "already exists" / "does not exist" with HTTP 400/404 plus an
+    // {"error_code": 31061|31066} body, which the callers below must inspect
+    // instead of treating it as a transport failure.
     bool jsonRequest(const std::string& url, const Params& params, const Params* form,
                      const std::string& ua, const std::string& cookieOverride,
                      const Params& extraHeaders, int timeoutSec,
-                     const std::atomic<bool>* cancel, json& out, std::string& err) {
+                     const std::atomic<bool>* cancel, json& out, std::string& err,
+                     bool acceptHttpError = false) {
         HttpResponse resp;
         if (!request(url, params, form, ua, cookieOverride, extraHeaders,
-                     timeoutSec, cancel, resp, err)) return false;
+                     timeoutSec, cancel, resp, err, acceptHttpError)) return false;
         try {
             out = json::parse(resp.body);
         } catch (const std::exception&) {
@@ -483,6 +489,26 @@ static int jsonErrno(const json& j) {
     return 0;
 }
 
+// PCS (pcs.baidu.com/rest/2.0/pcs/file) does NOT answer with errno: expected
+// conditions come back as HTTP 400/404 plus {"error_code": 31061|31066, ...}.
+// Verified against a real account on 2026-12-06:
+//   mkdir on an existing folder -> HTTP 400, error_code 31061 "file already exists"
+//   delete on a missing folder  -> HTTP 404, error_code 31066 "file does not exist"
+// Callers must therefore pass acceptHttpError=true and inspect this field.
+static int jsonErrorCode(const json& j) {
+    if (!j.is_object() || !j.contains("error_code")) return 0;
+    const auto& e = j["error_code"];
+    if (e.is_number_integer()) return e.get<int>();
+    if (e.is_string()) return std::atoi(e.get<std::string>().c_str());
+    return 0;
+}
+
+static bool jsonPcsOk(const json& j) {
+    // Either transport shape: errno 0 / no errno at all, or PCS error_code 0.
+    if (j.is_object() && j.contains("error_code")) return jsonErrorCode(j) == 0;
+    return jsonErrno(j) == 0;
+}
+
 // ---------------------------------------------------------------- remote dir removal
 // Deletes one directory on the drive through PCS method=delete (app_id=266719,
 // BDUSS only — bdstoken is unobtainable in this environment).
@@ -510,27 +536,39 @@ static bool pcsDeleteDir(const std::string& bduss, const std::string& dir,
         http.cookies["BDUSS"] = bduss;
         const Params form = {{"path", dir}};
         bool ok = false;
+        bool missing = false;
         std::string err;
-        for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
+        for (int attempt = 0; attempt < 3 && !ok && !missing; ++attempt) {
             json deleted;
             err.clear();
-            if (http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
-                                 {{"app_id", "266719"}, {"method", "delete"}}, &form,
-                                 DL_UA, "BDUSS=" + bduss, {}, timeoutSec,
-                                 nullptr, deleted, err) &&
-                jsonErrno(deleted) == 0) {
-                ok = true;
-            } else {
+            // acceptHttpError=true: a missing folder answers HTTP 404 with
+            // error_code 31066 and MUST still be parsed, otherwise every
+            // "nothing to clean" run looks like a transport failure.
+            if (!http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
+                                  {{"app_id", "266719"}, {"method", "delete"}}, &form,
+                                  DL_UA, "BDUSS=" + bduss, {}, timeoutSec,
+                                  nullptr, deleted, err, true)) {
                 util::logLine("baidu_pan: delete " + dir + " attempt " +
-                              std::to_string(attempt + 1) + " failed: " + err +
-                              " errno=" + std::to_string(jsonErrno(deleted)));
-                if (attempt + 1 < 3) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(400));
-                }
+                              std::to_string(attempt + 1) + " transport failed: " + err);
+            } else if (jsonPcsOk(deleted)) {
+                ok = true;
+            } else if (jsonErrorCode(deleted) == 31066) {
+                missing = true;  // nothing to delete; not an error, do not retry
+                err = "error_code=31066 file does not exist";
+            } else {
+                err = "errno=" + std::to_string(jsonErrno(deleted)) +
+                      " error_code=" + std::to_string(jsonErrorCode(deleted));
+                util::logLine("baidu_pan: delete " + dir + " attempt " +
+                              std::to_string(attempt + 1) + " failed: " + err);
+            }
+            if (!ok && !missing && attempt + 1 < 3) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
             }
         }
         if (removed) *removed = ok;
-        if (!ok && detail) *detail = err.empty() ? "delete errno != 0" : err;
+        if (!ok && detail) {
+            *detail = missing ? "error_code=31066" : (err.empty() ? "delete failed" : err);
+        }
         return ok;
     } catch (const std::exception& e) {
         if (detail) *detail = std::string("delete exception: ") + e.what();
@@ -548,7 +586,7 @@ static bool pcsDeleteDir(const std::string& bduss, const std::string& dir,
 // Wipes the whole /NS游戏中转 folder on the drive. Everything under it is a
 // transient copy created by this app (each download makes its own TSNX_<ts>_<rnd>
 // subfolder), so deleting the parent recursively is safe and never touches
-// user data. Missing folder (errno -8 / -6) counts as success: nothing to clean.
+// user data. A missing folder counts as success: nothing to clean.
 // Never throws — called from brls::async worker threads where an escaping
 // exception means std::terminate.
 bool BaiduPanBackend::cleanTransitDir(bool& removed, std::string& err) {
@@ -569,9 +607,11 @@ bool BaiduPanBackend::cleanTransitDir(bool& removed, std::string& err) {
             util::logLine("baidu_pan: cleanTransitDir removed " + std::string(TRANSIT_DIR));
             return true;
         }
-        // A missing folder means there is nothing to clean; report success so
-        // the button does not look broken on a freshly installed app.
-        if (detail.find("errno=-8") != std::string::npos ||
+        // PCS answers a missing folder with HTTP 404 error_code 31066 (older
+        // builds also saw errno -8/-6). Report success so the button does not
+        // look broken when there is simply nothing to clean.
+        if (detail.find("31066") != std::string::npos ||
+            detail.find("errno=-8") != std::string::npos ||
             detail.find("errno=-6") != std::string::npos) {
             removed = false;
             util::logLine("baidu_pan: cleanTransitDir found nothing to remove");
@@ -1148,18 +1188,27 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
     {
         json parentMk;
         std::string parentErr;
+        // acceptHttpError=true: on an existing folder PCS answers HTTP 400 with
+        // {"error_code": 31061, "error_msg": "file already exists"} and NO errno
+        // field. Treating that as a transport failure aborts open() before the
+        // transfer, which shows up as "no peers / too slow" with nothing ever
+        // saved to the drive. Measured against a real account 2026-12-06.
         if (!http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
                               {{"app_id", "266719"}, {"method", "mkdir"}, {"path", TRANSIT_DIR}},
                               nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
-                              cancel, parentMk, parentErr)) {
+                              cancel, parentMk, parentErr, true)) {
             status_.state = StreamState::Error;
             status_.detail = "transit folder mkdir failed: " + parentErr;
             return false;
         }
         const int parentErrno = jsonErrno(parentMk);
-        if (parentErrno != 0 && parentErrno != -6) {
+        const int parentCode = jsonErrorCode(parentMk);
+        // Success shapes seen: 200 with no errno, or errno 0. Already exists:
+        // errno -6 (legacy) or error_code 31061 (current, HTTP 400).
+        if (!jsonPcsOk(parentMk) && parentErrno != -6 && parentCode != 31061) {
             status_.state = StreamState::Error;
-            status_.detail = "transit folder mkdir errno=" + std::to_string(parentErrno);
+            status_.detail = "transit folder mkdir errno=" + std::to_string(parentErrno) +
+                             " error_code=" + std::to_string(parentCode);
             return false;
         }
     }
@@ -1167,15 +1216,19 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
     if (!http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
                           {{"app_id", "266719"}, {"method", "mkdir"}, {"path", tmpdir_}},
                           nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
-                          cancel, mk, err)) {
+                          cancel, mk, err, true)) {
         status_.state = StreamState::Error;
         status_.detail = "mkdir failed: " + err;
         return false;
     }
     const int mkErrno = jsonErrno(mk);
-    if (mkErrno != 0 && mkErrno != -6) {  // -6 = already exists; unique name makes this unlikely
+    const int mkCode = jsonErrorCode(mk);
+    // -6 / 31061 = already exists; the name is unique so this is unlikely, but
+    // tolerating it keeps open() from dying on a racing cleanup.
+    if (!jsonPcsOk(mk) && mkErrno != -6 && mkCode != 31061) {
         status_.state = StreamState::Error;
-        status_.detail = "mkdir errno=" + std::to_string(mkErrno);
+        status_.detail = "mkdir errno=" + std::to_string(mkErrno) +
+                         " error_code=" + std::to_string(mkCode);
         return false;
     }
 
