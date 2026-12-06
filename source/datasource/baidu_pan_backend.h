@@ -31,9 +31,11 @@ struct BaiduShareFile {
 ///   share/transfer (BDUSS + BDCLND) -> api/list poll/recurse ->
 ///   pcs locatedownload (UA pan.baidu.com) -> direct URLs.
 ///
-/// Reads are served from a bounded 4 MB block cache fed by up to 8 concurrent
-/// prefetch workers. Each direct URL has its own mutex so two requests never
-/// run on the same URL at once (the demo observed 403 on concurrent reuse).
+/// Reads are served from a bounded 4 MB block cache fed by up to
+/// kPrefetchWindow concurrent prefetch workers. Direct URLs are picked round
+/// robin per block with no per-URL lock: measured 2/3/4/8 concurrent range
+/// requests on the SAME URL all return 206 (403 only appears at >= 8 MB
+/// blocks), so serialising per URL used to cap throughput at the URL count.
 ///
 /// Credentials are read from TSNX_BASE_DIR "/data/baidu_creds.json" and are
 /// never written to logs or status.detail.
@@ -94,12 +96,15 @@ private:
     static constexpr int64_t kBlockSize = 4 * 1024 * 1024;
     // Concurrent range fetches. Measured on this endpoint: 6 direct URLs, 4 MB
     // blocks, zero 403 while reusing the same URL concurrently, so the window is
-    // NOT bounded by the URL count. 6 workers gave 13 MB/s, 8 gave 25 MB/s, 16
-    // gave 34 MB/s on a PC. Each worker costs a TLS handshake on the Switch's
-    // CPU, which is the real bottleneck there, so 16 is the compromise: wide
-    // enough to pay for the handshakes, narrow enough not to starve the
-    // installer thread or the UI.
-    static constexpr size_t kPrefetchWindow = 16;
+    // NOT bounded by the URL count. On a PC 6 workers gave 13 MB/s, 8 gave
+    // 25 MB/s, 16 gave 34 MB/s — but that ranking does NOT carry over to the
+    // Switch. Raising this to 16 (commit 4326a55) was measured on hardware as a
+    // regression: steady throughput fell from ~3.7 MB/s to ~0.8-1.5 MB/s, source
+    // speed avg 3891 -> 1451 KB/s, and the UI dropped from 60 fps to 26 fps. The
+    // Switch is CPU-bound on TLS handshakes and AES, so extra workers steal the
+    // very CPU the installer thread and the UI need. Keep 8 until per-block
+    // timing shows where the time actually goes.
+    static constexpr size_t kPrefetchWindow = 8;
 
     BackendConfig cfg_;
     mutable std::mutex mutex_;

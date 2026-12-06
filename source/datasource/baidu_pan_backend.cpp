@@ -741,52 +741,17 @@ struct BlockFetchResult {
     std::vector<char> data;
     std::string err;
     ReadFailureKind failure = ReadFailureKind::Other;
+    // Per-phase wall time of the winning attempt, in milliseconds. Lets the log
+    // separate "TCP+TLS setup" from "waiting for the first byte" from "body
+    // transfer", which is the only way to tell whether the Switch is CPU-bound
+    // on handshakes or simply waiting on the CDN.
+    long connect_ms = 0;   // CURLINFO_CONNECT_TIME_T   (TCP established)
+    long tls_ms = 0;       // CURLINFO_APPCONNECT_TIME_T (TLS established)
+    long ttfb_ms = 0;      // CURLINFO_STARTTRANSFER_TIME_T (first body byte)
+    long total_ms = 0;     // full curl_easy_perform wall time
+    int attempts = 0;      // how many attempts this block actually burned
+    long http_code = 0;    // status of the final attempt, for failure diagnosis
 };
-
-// ---------------------------------------------------------------- TLS session reuse
-// Every block opens a brand-new connection, so every block pays a full TLS
-// handshake — on the Switch that handshake runs on a weak ARM core and is the
-// dominant cost of the download. Sharing the SSL session cache across handles
-// lets curl resume instead of handshaking from scratch.
-//
-// Measured on a PC this is not a reliable win (16 workers: 38 -> 50 MB/s, but
-// 24 workers: 72 -> 35 MB/s), so it is deliberately isolated here: if it ever
-// misbehaves on hardware, deleting this block and the CURLOPT_SHARE line in
-// downloadRange() restores the previous behaviour with no other change.
-//
-// The lock callbacks MUST be plain functions. curl_share_setopt is variadic,
-// and passing a lambda through `...` does not decay to a function pointer —
-// that exact bug already cost us a 0xCA8 crash in downloadRange() below.
-static std::mutex& shareCacheMutex() {
-    static std::mutex m;
-    return m;
-}
-static void baiduShareLock(CURL*, curl_lock_data, curl_lock_access, void*) {
-    shareCacheMutex().lock();
-}
-static void baiduShareUnlock(CURL*, curl_lock_data, void*) {
-    shareCacheMutex().unlock();
-}
-using ShareLockFn = void (*)(CURL*, curl_lock_data, curl_lock_access, void*);
-using ShareUnlockFn = void (*)(CURL*, curl_lock_data, void*);
-
-static CURLSH* sharedSessionCache() {
-    static CURLSH* sh = []() -> CURLSH* {
-        CURLSH* s = curl_share_init();
-        if (!s) return nullptr;
-        ShareLockFn lockFn = baiduShareLock;
-        ShareUnlockFn unlockFn = baiduShareUnlock;
-        curl_share_setopt(s, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
-        curl_share_setopt(s, CURLSHOPT_LOCKFUNC, lockFn);
-        curl_share_setopt(s, CURLSHOPT_UNLOCKFUNC, unlockFn);
-        curl_share_setopt(s, CURLSHOPT_USERDATA, nullptr);
-        return s;
-    }();
-    // Intentionally never released: worker threads may still be inside
-    // curl_easy_perform when the process exits, and curl_global_cleanup() is
-    // deliberately not called either (see main.cpp).
-    return sh;
-}
 
 static BlockFetchResult downloadRange(const std::string& url,
                                       uint64_t start, uint64_t end,
@@ -865,9 +830,6 @@ static BlockFetchResult downloadRange(const std::string& url,
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-        // Hand the handle the process-wide SSL session cache so this block can
-        // resume instead of paying a fresh handshake. See sharedSessionCache().
-        if (CURLSH* sh = sharedSessionCache()) curl_easy_setopt(curl, CURLOPT_SHARE, sh);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeFn);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
         curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerFn);
@@ -889,11 +851,31 @@ static BlockFetchResult downloadRange(const std::string& url,
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, baiduXferInfoCb);
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<void*>(static_cast<const void*>(cancel)));
 
+        const auto t_begin = std::chrono::steady_clock::now();
         CURLcode res = curl_easy_perform(curl);
+        const auto t_end = std::chrono::steady_clock::now();
         long httpCode = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+        // Phase timings from libcurl. Deliberately the legacy long* variants
+        // (CURLINFO_CONNECT_TIME / APPCONNECT_TIME / STARTTRANSFER_TIME): they
+        // exist in every libcurl version, while the *_T (curl_off_t*) ones need
+        // 7.61+ and the CI container's switch-curl version is not pinned here.
+        // Values are seconds; 0 means the phase was never entered (e.g. no TLS
+        // on a plain-HTTP redirect), so keep 0 rather than subtracting.
+        long t_conn = 0, t_appconn = 0, t_start = 0;
+        curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME, &t_conn);
+        curl_easy_getinfo(curl, CURLINFO_APPCONNECT_TIME, &t_appconn);
+        curl_easy_getinfo(curl, CURLINFO_STARTTRANSFER_TIME, &t_start);
         curl_slist_free_all(headers);
         curl_easy_cleanup(curl);
+
+        result.attempts = attempt + 1;
+        result.http_code = httpCode;
+        result.total_ms = static_cast<long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_begin).count());
+        result.connect_ms = t_conn * 1000;
+        result.tls_ms = t_appconn * 1000;
+        result.ttfb_ms = t_start * 1000;
 
         if (res == CURLE_ABORTED_BY_CALLBACK || (cancel && cancel->load()) || g_appExiting.load()) {
             result.failure = ReadFailureKind::None;
@@ -1014,9 +996,30 @@ bool BaiduPanBackend::fetchBlock(uint64_t blockIndex, std::vector<char>& out) {
     BlockFetchResult r = downloadRange(url, start, end, cfg_.retry_count,
                                        cfg_.timeout_sec, cancel);
     if (!r.ok) {
+        // Log every failed block with its phase timings: a block that burned all
+        // retries on 403s looks nothing like one that timed out waiting for the
+        // first byte, and the UI error is otherwise too coarse to tell them apart.
+        util::logLine("baidu_pan: block " + std::to_string(blockIndex) + " FAILED attempts=" +
+                      std::to_string(r.attempts) + " http=" + std::to_string(r.http_code) +
+                      " total=" + std::to_string(r.total_ms) + "ms tcp=" +
+                      std::to_string(r.connect_ms) + "ms tls=" + std::to_string(r.tls_ms) +
+                      "ms ttfb=" + std::to_string(r.ttfb_ms) + "ms err=" + r.err);
         std::lock_guard<std::mutex> lk(mutex_);
         if (r.failure != ReadFailureKind::None) last_failure_ = r.failure;
         return false;
+    }
+    // Per-block phase timing. This is the measurement that finally answers
+    // "where does the time go on the Switch": if tcp+tls dominates, the CPU is
+    // the wall and wider windows only make it worse; if ttfb/body dominates, the
+    // CDN is the wall and more concurrency helps. Throttled to one line every 16
+    // blocks so a 2 GB file does not bury the log.
+    if (blockIndex % 16 == 0) {
+        util::logLine("baidu_pan: block " + std::to_string(blockIndex) + " ok attempts=" +
+                      std::to_string(r.attempts) + " total=" + std::to_string(r.total_ms) +
+                      "ms tcp=" + std::to_string(r.connect_ms) + "ms tls=" +
+                      std::to_string(r.tls_ms) + "ms ttfb=" + std::to_string(r.ttfb_ms) +
+                      "ms body=" + std::to_string(r.total_ms > r.ttfb_ms ? r.total_ms - r.ttfb_ms : 0) +
+                      "ms bytes=" + std::to_string(r.data.size()));
     }
     out = std::move(r.data);
     // Only bytes that actually came over HTTP feed the speed sampler; bytes
