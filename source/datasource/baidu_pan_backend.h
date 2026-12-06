@@ -89,8 +89,17 @@ public:
     };
 
 private:
+    // Block size is capped at 4 MB by the CDN: an 8 MB+ Range request answers
+    // HTTP 403 even on a fresh URL, so do NOT raise this.
     static constexpr int64_t kBlockSize = 4 * 1024 * 1024;
-    static constexpr size_t kPrefetchWindow = 8;  // 8-way concurrent range fetches (verified safe: cloud-shop uses same libcurl/newlib)
+    // Concurrent range fetches. Measured on this endpoint: 6 direct URLs, 4 MB
+    // blocks, zero 403 while reusing the same URL concurrently, so the window is
+    // NOT bounded by the URL count. 6 workers gave 13 MB/s, 8 gave 25 MB/s, 16
+    // gave 34 MB/s on a PC. Each worker costs a TLS handshake on the Switch's
+    // CPU, which is the real bottleneck there, so 16 is the compromise: wide
+    // enough to pay for the handshakes, narrow enough not to starve the
+    // installer thread or the UI.
+    static constexpr size_t kPrefetchWindow = 16;
 
     BackendConfig cfg_;
     mutable std::mutex mutex_;

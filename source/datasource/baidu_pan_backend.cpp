@@ -743,6 +743,51 @@ struct BlockFetchResult {
     ReadFailureKind failure = ReadFailureKind::Other;
 };
 
+// ---------------------------------------------------------------- TLS session reuse
+// Every block opens a brand-new connection, so every block pays a full TLS
+// handshake — on the Switch that handshake runs on a weak ARM core and is the
+// dominant cost of the download. Sharing the SSL session cache across handles
+// lets curl resume instead of handshaking from scratch.
+//
+// Measured on a PC this is not a reliable win (16 workers: 38 -> 50 MB/s, but
+// 24 workers: 72 -> 35 MB/s), so it is deliberately isolated here: if it ever
+// misbehaves on hardware, deleting this block and the CURLOPT_SHARE line in
+// downloadRange() restores the previous behaviour with no other change.
+//
+// The lock callbacks MUST be plain functions. curl_share_setopt is variadic,
+// and passing a lambda through `...` does not decay to a function pointer —
+// that exact bug already cost us a 0xCA8 crash in downloadRange() below.
+static std::mutex& shareCacheMutex() {
+    static std::mutex m;
+    return m;
+}
+static void baiduShareLock(CURL*, curl_lock_data, curl_lock_access, void*) {
+    shareCacheMutex().lock();
+}
+static void baiduShareUnlock(CURL*, curl_lock_data, void*) {
+    shareCacheMutex().unlock();
+}
+using ShareLockFn = void (*)(CURL*, curl_lock_data, curl_lock_access, void*);
+using ShareUnlockFn = void (*)(CURL*, curl_lock_data, void*);
+
+static CURLSH* sharedSessionCache() {
+    static CURLSH* sh = []() -> CURLSH* {
+        CURLSH* s = curl_share_init();
+        if (!s) return nullptr;
+        ShareLockFn lockFn = baiduShareLock;
+        ShareUnlockFn unlockFn = baiduShareUnlock;
+        curl_share_setopt(s, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+        curl_share_setopt(s, CURLSHOPT_LOCKFUNC, lockFn);
+        curl_share_setopt(s, CURLSHOPT_UNLOCKFUNC, unlockFn);
+        curl_share_setopt(s, CURLSHOPT_USERDATA, nullptr);
+        return s;
+    }();
+    // Intentionally never released: worker threads may still be inside
+    // curl_easy_perform when the process exits, and curl_global_cleanup() is
+    // deliberately not called either (see main.cpp).
+    return sh;
+}
+
 static BlockFetchResult downloadRange(const std::string& url,
                                       uint64_t start, uint64_t end,
                                       int retryCount, int timeoutSec,
@@ -820,6 +865,9 @@ static BlockFetchResult downloadRange(const std::string& url,
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        // Hand the handle the process-wide SSL session cache so this block can
+        // resume instead of paying a fresh handshake. See sharedSessionCache().
+        if (CURLSH* sh = sharedSessionCache()) curl_easy_setopt(curl, CURLOPT_SHARE, sh);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeFn);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
         curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerFn);
