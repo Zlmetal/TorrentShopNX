@@ -2796,6 +2796,8 @@ void DownloadManager::shutdown() {
         item.game_stage_source.reset();
         item.game_stage_dispatched = false;
         item.game_stage_state.reset();
+        item.stage_speed_last_at = std::chrono::steady_clock::time_point{};
+        item.stage_speed_last_bytes = 0;
         item.file_dl_dispatched = false;
         item.file_dl_state.reset();
         item.port_install_dispatched = false;
@@ -4224,6 +4226,33 @@ void DownloadManager::trackProgressLocked(bool list_refreshed) {
                                        static_cast<double>(item.download_total_bytes)),
                     0.0f, 1.0f);
             }
+
+            // Staged downloads never appear in the engine torrent list (baidu / file
+            // backends have no torrent entry at all), so the list-based sampler below
+            // leaves download_speed_kbps at 0 for the entire download. Measure it from
+            // the staging worker's own byte counter instead.
+            if (item.state != DownloadState::Paused && !item.game_stage_state->done.load()) {
+                const unsigned long long cur_written = item.bytes_downloaded;
+                if (item.stage_speed_last_at.time_since_epoch().count() == 0 ||
+                    cur_written < item.stage_speed_last_bytes) {
+                    item.stage_speed_last_at = now;
+                    item.stage_speed_last_bytes = cur_written;
+                } else {
+                    const double dt =
+                        std::chrono::duration<double>(now - item.stage_speed_last_at).count();
+                    if (dt >= 0.5) {
+                        const double measured_kbps =
+                            static_cast<double>(cur_written - item.stage_speed_last_bytes) / 1024.0 / dt;
+                        item.download_speed_kbps = smoothDownloadSpeedKbps(
+                            item.download_speed_kbps, static_cast<float>(measured_kbps),
+                            item.speed_sample_at, now);
+                        item.speed_sample_at = now;
+                        item.stage_speed_last_at = now;
+                        item.stage_speed_last_bytes = cur_written;
+                    }
+                }
+            }
+
             std::lock_guard<std::mutex> stage_lock(item.game_stage_state->msg_mutex);
             item.install_stage_label = item.game_stage_state->stage_label;
         } else if (item.game_staged) {
@@ -4237,6 +4266,10 @@ void DownloadManager::trackProgressLocked(bool list_refreshed) {
                     tsnx_engine_pause_torrent(nullptr, item.torrent_hash.c_str());
                 }
                 item.download_speed_kbps = 0.0f;
+                // Drop the sampler baseline so the pause duration is not averaged
+                // into the first sample after resuming.
+                item.stage_speed_last_at = std::chrono::steady_clock::time_point{};
+                item.stage_speed_last_bytes = 0;
             }
             for (const auto& t : list) {
                 const bool match = (!item.torrent_hash.empty() && !t.hash.empty() &&
@@ -5060,6 +5093,10 @@ bool DownloadManager::startGameStage(size_t index,
     item.game_stage_state->total.store(file_size);
     item.game_stage_state->written.store(partial_size);
     item.game_stage_source = source;
+    // Fresh sampler baseline: a resumed download starts at partial_size, and the
+    // first update() tick would otherwise read it as "no progress since 0".
+    item.stage_speed_last_bytes = partial_size;
+    item.stage_speed_last_at = std::chrono::steady_clock::now();
     item.game_stage_worker = std::make_shared<std::future<void>>();
     source->setTorrentContext(item.torrent_hash, normalizeTorrentLink(item.magnet), "");
     const auto cancel = item.cancel_flag;
@@ -5736,6 +5773,8 @@ bool DownloadManager::cancelDownload(size_t index, bool preserve_game_stage) {
     item.game_stage_state.reset();
     item.game_stage_worker.reset();
     item.game_stage_dispatched = false;
+    item.stage_speed_last_at = std::chrono::steady_clock::time_point{};
+    item.stage_speed_last_bytes = 0;
     if (!preserve_game_stage) {
         item.game_staged = false;
         item.game_stage_file_index = -1;

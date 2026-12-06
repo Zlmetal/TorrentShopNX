@@ -160,12 +160,23 @@ bool XciHeader::parse(datasource::IDataSource* source, uint64_t file_size) {
         return false;
     }
 
-    uint64_t hfs0_offset = readU64(xci_header + 0x138);
+    // XCI card header layout (switchbrew "Gamecard Header"):
+    //   0x130  u64  Hfs0Offset      — absolute offset of the root HFS0
+    //   0x138  u64  Hfs0HeaderSize  — size of that root HFS0 header
+    // Reading 0x138 as the offset worked by accident for the many dumps whose
+    // Hfs0Offset happens to be exactly 0x200 (the common "root HFS0 right after
+    // the card header" case) and failed for everything else, e.g. Bluey
+    // (Hfs0Offset = 0xf000, Hfs0HeaderSize = 0x200).
+    const uint64_t hfs0_offset = readU64(xci_header + 0x130);
+    const uint64_t hfs0_header_size = readU64(xci_header + 0x138);
 
     if (hfs0_offset >= file_size) {
-        util::logLine("XciHeader: Invalid hfs0Offset > file_size");
+        util::logLine("XciHeader: Invalid hfs0Offset " + std::to_string(hfs0_offset) +
+                      " > file_size " + std::to_string(file_size));
         return false;
     }
+    util::logLine("XciHeader: hfs0Offset=" + std::to_string(hfs0_offset) +
+                  " hfs0HeaderSize=" + std::to_string(hfs0_header_size));
 
     // 2. Парсим Root HFS0
     std::vector<Hfs0Partition> root_partitions;

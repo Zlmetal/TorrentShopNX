@@ -218,6 +218,11 @@ struct DownloadItem {
     std::string file_dl_dest;   // итоговый путь (для логов/UI)
     unsigned long long dl_speed_last_bytes = 0;
     std::chrono::steady_clock::time_point dl_speed_last_at{};
+    // Same pair, but for the staged game package (startGameStage/gameStageWorker).
+    // The staged path gets no entry in the engine torrent list, so without its own
+    // sampler the UI speed stayed at 0 for the whole download.
+    unsigned long long stage_speed_last_bytes = 0;
+    std::chrono::steady_clock::time_point stage_speed_last_at{};
     bool is_homebrew = false;   // Homebrew/порт: скачивается как файл(ы) в downloads/ без установки
     bool is_pc = false;         // ПК игра: скачивается в sdmc:/pc_games/<раздача>/
     bool no_install = false;    // Режим «Скачать без установки»: сохранение NSPs/NSZs на SD-карту
