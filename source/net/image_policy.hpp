@@ -78,6 +78,13 @@ inline std::string catalogCoverFallback(const std::string& url) {
             "https://gitlab.com/i3sey/catalog-data/-/raw/main/retro/covers/",
             "https://raw.githubusercontent.com/Langegen/console-games/main/covers/"
         },
+        // 自建封面图床（tools/fetch_covers.py 生成，368x600）。
+        // jsdelivr 镜像在 Switch 上可能因 ECDSA 证书 SSL 握手失败而不可用，
+        // 故只作回退：raw.githubusercontent.com 不可达时才尝试 jsdelivr。
+        {
+            "https://raw.githubusercontent.com/Zlmetal/tsnx-covers/main/covers/",
+            "https://cdn.jsdelivr.net/gh/Zlmetal/tsnx-covers@main/covers/"
+        },
     };
 
     for (const auto& pair : kPairs) {

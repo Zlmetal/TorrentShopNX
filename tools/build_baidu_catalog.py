@@ -55,16 +55,44 @@ MIN_RECORDS = 6000  # 低于此数视为抓取异常，拒绝覆盖已有目录
 _COVER_INDEX = None
 COVER_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index.json")
 
+# 自建图床索引（tools/build_cover_index_ns.py 生成），用于补 Langegen 没有的条目：
+#   cover_index_ns.json      {归一化名: {"c": 图床URL, "t": gid}}   ns 精确命中
+#   cover_index_prefix.json  {归一化名: {"c": 图床URL, "t": title_id}} Langegen 前缀命中
+# 查询优先级：Langegen 精确 -> ns 精确 -> Langegen 前缀。
+_NS_INDEX = None
+_PREFIX_INDEX = None
+NS_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index_ns.json")
+PREFIX_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index_prefix.json")
+MIN_PREFIX_KEY = 6  # 前缀索引键的最小归一化长度，短于此不参与匹配（防误配）
+
+
+def _load_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
 
 def load_cover_index():
     global _COVER_INDEX
     if _COVER_INDEX is None:
-        try:
-            with open(COVER_INDEX_PATH, encoding="utf-8") as f:
-                _COVER_INDEX = json.load(f)
-        except (OSError, ValueError):
-            _COVER_INDEX = {}
+        _COVER_INDEX = _load_json(COVER_INDEX_PATH)
     return _COVER_INDEX
+
+
+def load_ns_index():
+    global _NS_INDEX
+    if _NS_INDEX is None:
+        _NS_INDEX = _load_json(NS_INDEX_PATH)
+    return _NS_INDEX
+
+
+def load_prefix_index():
+    global _PREFIX_INDEX
+    if _PREFIX_INDEX is None:
+        _PREFIX_INDEX = _load_json(PREFIX_INDEX_PATH)
+    return _PREFIX_INDEX
 
 
 def normalize_name(s):
@@ -85,20 +113,48 @@ def cover_keys(s):
     return out
 
 
+def _index_hit(idx, key):
+    """查一个索引键，返回 (cover_url, title_id)；未命中返回 ("", "")。"""
+    hit = idx.get(key)
+    if not hit:
+        return "", ""
+    if isinstance(hit, dict):
+        cover = hit.get("c") or ""
+        if cover:
+            return cover, (hit.get("t") or "")
+    elif hit:
+        return str(hit), ""
+    return "", ""
+
+
 def lookup_cover(g):
-    """返回 (cover_url, title_id)。"""
-    idx = load_cover_index()
+    """返回 (cover_url, title_id)。
+
+    优先级：Langegen 精确 -> ns 精确（自建图床）-> Langegen 前缀（自建图床，键长 >= MIN_PREFIX_KEY）。
+    自建图床两条索引只回填 cover，不回填 title_id：ns 侧只有 gid（不是 16 位 title_id），
+    前缀侧的 title_id 来自 Langegen 另一套目录，回填会改动既有字段，故一律留空。
+    """
+    exact = load_cover_index()
     for raw in (g.get("en"), g.get("cn")):
         for key in cover_keys(raw):
-            hit = idx.get(key)
-            if not hit:
+            cover, tid = _index_hit(exact, key)
+            if cover:
+                return cover, tid
+
+    ns = load_ns_index()
+    prefix = load_prefix_index()
+    for raw in (g.get("en"), g.get("cn")):
+        for key in cover_keys(raw):
+            cover, _ = _index_hit(ns, key)
+            if cover:
+                return cover, ""
+    for raw in (g.get("en"), g.get("cn")):
+        for key in cover_keys(raw):
+            if len(key) < MIN_PREFIX_KEY:
                 continue
-            if isinstance(hit, dict):
-                cover = hit.get("c") or ""
-                if cover:
-                    return cover, (hit.get("t") or "")
-            elif hit:
-                return str(hit), ""
+            cover, _ = _index_hit(prefix, key)
+            if cover:
+                return cover, ""
     return "", ""
 
 
