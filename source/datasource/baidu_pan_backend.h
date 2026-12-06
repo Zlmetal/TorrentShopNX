@@ -63,6 +63,11 @@ public:
     ReadFailureKind lastReadFailure() const override;
     bool shouldFallbackOnReadFailure() const override;
 
+    /// Reason the last open() failed, taken from status_.detail. The UI maps the
+    /// "[baidu-login-expired]" marker to "please scan the QR code again" instead
+    /// of the misleading generic "no peers / too slow" text.
+    std::string lastOpenError() const override;
+
     /// True when `url` looks like https://pan.baidu.com/s/1<surl>.
     static bool isBaiduShareUrl(const std::string& url);
 

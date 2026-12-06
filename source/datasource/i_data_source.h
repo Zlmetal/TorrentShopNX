@@ -51,6 +51,10 @@ public:
     virtual ReadFailureKind lastReadFailure() const { return ReadFailureKind::None; }
     virtual bool shouldFallbackOnReadFailure() const { return false; }
 
+    /// Human-readable reason the last open() returned false (empty when unknown).
+    /// Read this BEFORE close(): a backend may clear its status on close.
+    virtual std::string lastOpenError() const { return std::string(); }
+
     virtual SourceType type() const = 0;
     virtual void close() = 0;
 };

@@ -450,14 +450,20 @@ public:
     // PCS answers "already exists" / "does not exist" with HTTP 400/404 plus an
     // {"error_code": 31061|31066} body, which the callers below must inspect
     // instead of treating it as a transport failure.
+    // httpCodeOut (optional) receives the status even when the body is not JSON:
+    // PCS replies to an expired BDUSS with HTTP 401 and the plain-text body
+    // "unknow errno:check pass error", which is exactly the case the callers
+    // need to recognise as "please scan the QR code again".
     bool jsonRequest(const std::string& url, const Params& params, const Params* form,
                      const std::string& ua, const std::string& cookieOverride,
                      const Params& extraHeaders, int timeoutSec,
                      const std::atomic<bool>* cancel, json& out, std::string& err,
-                     bool acceptHttpError = false) {
+                     bool acceptHttpError = false, long* httpCodeOut = nullptr) {
         HttpResponse resp;
-        if (!request(url, params, form, ua, cookieOverride, extraHeaders,
-                     timeoutSec, cancel, resp, err, acceptHttpError)) return false;
+        const bool ok = request(url, params, form, ua, cookieOverride, extraHeaders,
+                                timeoutSec, cancel, resp, err, acceptHttpError);
+        if (httpCodeOut) *httpCodeOut = resp.httpCode;
+        if (!ok) return false;
         try {
             out = json::parse(resp.body);
         } catch (const std::exception&) {
@@ -507,6 +513,27 @@ static bool jsonPcsOk(const json& j) {
     // Either transport shape: errno 0 / no errno at all, or PCS error_code 0.
     if (j.is_object() && j.contains("error_code")) return jsonErrorCode(j) == 0;
     return jsonErrno(j) == 0;
+}
+
+// Marker prefix used in status_.detail / error strings so the UI layer can
+// recognise an expired login without having to parse Baidu's own error shapes.
+// Baidu reports a dead session in three different ways depending on the
+// endpoint (all measured on a real account):
+//   share/transfer -> {"errno": -6, "show_msg": "账户已过期，重新登陆"}
+//   PCS mkdir      -> HTTP 401 with the plain-text body "unknow errno:check pass error"
+//   PCS delete     -> HTTP 401, same body
+// Without this marker the user sees the generic "no peers / too slow" text,
+// which is what made an expired session look like a network problem.
+static const char* const kAuthExpiredMarker = "[baidu-login-expired]";
+
+/// True when a response indicates the BDUSS session is no longer valid.
+static bool isAuthExpired(long httpCode, const json& j, const std::string& err) {
+    if (httpCode == 401) return true;
+    if (jsonErrno(j) == -6) return true;
+    // PCS 401 body is not JSON, so request() reports it through `err`.
+    if (err.find("HTTP 401") != std::string::npos) return true;
+    if (err.find("check pass error") != std::string::npos) return true;
+    return false;
 }
 
 // ---------------------------------------------------------------- remote dir removal
@@ -1324,6 +1351,7 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
     {
         json parentMk;
         std::string parentErr;
+        long parentCode401 = 0;
         // acceptHttpError=true: on an existing folder PCS answers HTTP 400 with
         // {"error_code": 31061, "error_msg": "file already exists"} and NO errno
         // field. Treating that as a transport failure aborts open() before the
@@ -1332,9 +1360,13 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
         if (!http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
                               {{"app_id", "266719"}, {"method", "mkdir"}, {"path", TRANSIT_DIR}},
                               nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
-                              cancel, parentMk, parentErr, true)) {
+                              cancel, parentMk, parentErr, true, &parentCode401)) {
             status_.state = StreamState::Error;
-            status_.detail = "transit folder mkdir failed: " + parentErr;
+            if (isAuthExpired(parentCode401, parentMk, parentErr)) {
+                status_.detail = std::string(kAuthExpiredMarker) + " transit folder mkdir: " + parentErr;
+            } else {
+                status_.detail = "transit folder mkdir failed: " + parentErr;
+            }
             return false;
         }
         const int parentErrno = jsonErrno(parentMk);
@@ -1343,18 +1375,27 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
         // errno -6 (legacy) or error_code 31061 (current, HTTP 400).
         if (!jsonPcsOk(parentMk) && parentErrno != -6 && parentCode != 31061) {
             status_.state = StreamState::Error;
-            status_.detail = "transit folder mkdir errno=" + std::to_string(parentErrno) +
-                             " error_code=" + std::to_string(parentCode);
+            if (isAuthExpired(parentCode401, parentMk, parentErr)) {
+                status_.detail = std::string(kAuthExpiredMarker) + " transit folder mkdir";
+            } else {
+                status_.detail = "transit folder mkdir errno=" + std::to_string(parentErrno) +
+                                 " error_code=" + std::to_string(parentCode);
+            }
             return false;
         }
     }
     json mk;
+    long mkHttp = 0;
     if (!http.jsonRequest("https://pcs.baidu.com/rest/2.0/pcs/file",
                           {{"app_id", "266719"}, {"method", "mkdir"}, {"path", tmpdir_}},
                           nullptr, DL_UA, "BDUSS=" + bduss_, {}, cfg_.timeout_sec,
-                          cancel, mk, err, true)) {
+                          cancel, mk, err, true, &mkHttp)) {
         status_.state = StreamState::Error;
-        status_.detail = "mkdir failed: " + err;
+        if (isAuthExpired(mkHttp, mk, err)) {
+            status_.detail = std::string(kAuthExpiredMarker) + " mkdir: " + err;
+        } else {
+            status_.detail = "mkdir failed: " + err;
+        }
         return false;
     }
     const int mkErrno = jsonErrno(mk);
@@ -1363,8 +1404,12 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
     // tolerating it keeps open() from dying on a racing cleanup.
     if (!jsonPcsOk(mk) && mkErrno != -6 && mkCode != 31061) {
         status_.state = StreamState::Error;
-        status_.detail = "mkdir errno=" + std::to_string(mkErrno) +
-                         " error_code=" + std::to_string(mkCode);
+        if (isAuthExpired(mkHttp, mk, err)) {
+            status_.detail = std::string(kAuthExpiredMarker) + " mkdir";
+        } else {
+            status_.detail = "mkdir errno=" + std::to_string(mkErrno) +
+                             " error_code=" + std::to_string(mkCode);
+        }
         return false;
     }
 
@@ -1382,17 +1427,26 @@ bool BaiduPanBackend::open(const ContentRequest& request) {
     trParams.push_back({"ondup", "newcopy"});
     trParams.push_back({"async", "2"});
     json tr;
+    long trHttp = 0;
     if (!http.jsonRequest("https://pan.baidu.com/share/transfer", trParams, &trForm,
                           BROWSER_UA, "BDUSS=" + bduss_ + "; BDCLND=" + bdclnd,
-                          {}, cfg_.timeout_sec, cancel, tr, err)) {
+                          {}, cfg_.timeout_sec, cancel, tr, err, false, &trHttp)) {
         status_.state = StreamState::Error;
-        status_.detail = "share/transfer failed: " + err;
+        if (isAuthExpired(trHttp, tr, err)) {
+            status_.detail = std::string(kAuthExpiredMarker) + " share/transfer: " + err;
+        } else {
+            status_.detail = "share/transfer failed: " + err;
+        }
         return false;
     }
     const int trErrno = jsonErrno(tr);
     if (trErrno != 0) {
         status_.state = StreamState::Error;
-        status_.detail = "share/transfer errno=" + std::to_string(trErrno);
+        if (isAuthExpired(trHttp, tr, err)) {
+            status_.detail = std::string(kAuthExpiredMarker) + " share/transfer";
+        } else {
+            status_.detail = "share/transfer errno=" + std::to_string(trErrno);
+        }
         return false;
     }
 
@@ -1642,6 +1696,11 @@ ReadFailureKind BaiduPanBackend::lastReadFailure() const {
 
 bool BaiduPanBackend::shouldFallbackOnReadFailure() const {
     return last_failure_ != ReadFailureKind::None;
+}
+
+std::string BaiduPanBackend::lastOpenError() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return status_.detail;
 }
 
 void BaiduPanBackend::close() {

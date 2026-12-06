@@ -254,6 +254,7 @@
         "err_no_space": "Not enough free space. Free up space on the SD card or console memory and try again.",
         "err_no_memory": "Not enough memory. Launch the app via title override (hold R while starting a game) instead of the album.",
         "err_no_peers": "Couldn't get data from the swarm: no peers or they are too slow. Try again later or pick another release.",
+        "err_baidu_login": "Your Baidu Pan login has expired. Please scan the QR code again in Settings.",
         "err_meta_failed": "No peer provided the torrent metadata. Try again later or pick another release.",
         "err_add_torrent": "Couldn't start the torrent: peers didn't respond or the engine is busy. Try again later.",
         "err_engine_busy": "Too many active torrent tasks. Wait for the current download to finish and try again.",

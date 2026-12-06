@@ -251,6 +251,7 @@
         "err_no_space": "Espaço livre insuficiente. Libere espaço no cartão SD ou na memória do console e tente novamente.",
         "err_no_memory": "Memória insuficiente. Abra o app via title override (segure R ao iniciar um jogo) em vez do álbum.",
         "err_no_peers": "Não foi possível obter dados do enxame: sem peers ou lentos demais. Tente mais tarde ou escolha outra versão.",
+        "err_baidu_login": "Seu login do Baidu Pan expirou. Escaneie o código QR novamente nas configurações.",
         "err_meta_failed": "Nenhum peer forneceu os metadados do torrent. Tente mais tarde ou escolha outra versão.",
         "err_add_torrent": "Não foi possível iniciar o torrent: os peers não responderam ou o motor está ocupado. Tente novamente mais tarde.",
         "err_engine_busy": "Muitas tarefas de torrent ativas. Aguarde a conclusão do download atual e tente novamente.",

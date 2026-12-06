@@ -43,6 +43,7 @@ public:
     int livePeers() const override;
     ReadFailureKind lastReadFailure() const override;
     bool shouldFallbackOnReadFailure() const override;
+    std::string lastOpenError() const override;
     SourceType type() const override;
     void close() override;
 

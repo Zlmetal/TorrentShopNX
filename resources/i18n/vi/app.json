@@ -251,6 +251,7 @@
         "err_no_space": "Không đủ dung lượng trống. Hãy giải phóng dung lượng trên thẻ SD hoặc bộ nhớ máy rồi thử lại.",
         "err_no_memory": "Không đủ RAM. Hãy mở ứng dụng qua chế độ game (giữ phím R khi mở một game) thay vì mở từ Album.",
         "err_no_peers": "Không lấy được dữ liệu từ swarm: không có peer hoặc quá chậm. Hãy thử lại sau hoặc chọn bản phát hành khác.",
+        "err_baidu_login": "Phiên đăng nhập Baidu Pan đã hết hạn. Vui lòng quét lại mã QR trong Cài đặt.",
         "err_meta_failed": "Không có peer nào cung cấp metadata torrent. Hãy thử lại sau hoặc chọn bản phát hành khác.",
         "err_add_torrent": "Không thể bắt đầu torrent: peer không phản hồi hoặc engine đang bận. Hãy thử lại sau.",
         "err_engine_busy": "Quá nhiều tác vụ torrent đang chạy. Hãy đợi lượt tải hiện tại hoàn tất rồi thử lại.",

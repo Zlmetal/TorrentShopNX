@@ -251,6 +251,7 @@
         "err_no_space": "Nicht genug freier Speicher. Schaffe Platz auf der SD-Karte oder im Konsolenspeicher und versuche es erneut.",
         "err_no_memory": "Nicht genug Arbeitsspeicher. Starte die App per Title-Override (beim Spielstart R gedrückt halten) statt über das Album.",
         "err_no_peers": "Keine Daten aus dem Schwarm erhalten: keine Peers oder zu langsam. Versuche es später erneut oder wähle ein anderes Release.",
+        "err_baidu_login": "Ihre Baidu-Pan-Anmeldung ist abgelaufen. Bitte scannen Sie den QR-Code in den Einstellungen erneut.",
         "err_meta_failed": "Kein Peer hat die Torrent-Metadaten geliefert. Versuche es später erneut oder wähle ein anderes Release.",
         "err_add_torrent": "Torrent konnte nicht gestartet werden: Peers antworten nicht oder die Engine ist ausgelastet. Versuche es später erneut.",
         "err_engine_busy": "Zu viele aktive Torrent-Aufgaben. Warte, bis der aktuelle Download abgeschlossen ist, und versuche es erneut.",

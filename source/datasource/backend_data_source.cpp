@@ -167,6 +167,13 @@ bool BackendDataSource::shouldFallbackOnReadFailure() const {
     return backend_->shouldFallbackOnReadFailure();
 }
 
+std::string BackendDataSource::lastOpenError() const {
+    if (!backend_) {
+        return std::string();
+    }
+    return backend_->lastOpenError();
+}
+
 SourceType BackendDataSource::type() const {
     return backend_type_ == BackendType::ExternalTorrServer
                ? SourceType::Remote

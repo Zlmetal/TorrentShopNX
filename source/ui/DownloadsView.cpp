@@ -509,6 +509,12 @@ std::string DownloadsView::friendlyInstallError(const std::string& raw) {
         return false;
     };
     if (has({"cancel"})) return "app/downloads/state_cancelled"_i18n;
+    // A dead Baidu session makes open() fail before anything is transferred, and
+    // the raw text carries the "[baidu-login-expired]" marker the backend adds.
+    // Without this branch the user gets "no peers / too slow" and goes hunting
+    // for a network problem instead of re-scanning the QR code.
+    if (has({"[baidu-login-expired]", "errno=-6", "账户已过期", "check pass error"}))
+        return "app/downloads/err_baidu_login"_i18n;
     if (has({"free space", "no space", "create placeholder"})) return "app/downloads/err_no_space"_i18n;
     if (has({"out of memory", "bad_alloc", "thread, rc="})) return "app/downloads/err_no_memory"_i18n;
     if (has({"no peer provided the metadata", "metadata fetch failed"}))

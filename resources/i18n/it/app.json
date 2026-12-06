@@ -251,6 +251,7 @@
         "err_no_space": "Spazio libero insufficiente. Libera spazio sulla scheda SD o nella memoria della console e riprova.",
         "err_no_memory": "Memoria insufficiente. Avvia l'app tramite title override (tieni premuto R all'avvio di un gioco) invece che dall'album.",
         "err_no_peers": "Impossibile ricevere dati dallo sciame: nessun peer o troppo lenti. Riprova più tardi o scegli un'altra release.",
+        "err_baidu_login": "La sessione Baidu Pan è scaduta. Scansiona di nuovo il codice QR nelle impostazioni.",
         "err_meta_failed": "Nessun peer ha fornito i metadati del torrent. Riprova più tardi o scegli un'altra release.",
         "err_add_torrent": "Impossibile avviare il torrent: i peer non rispondono o il motore è occupato. Riprova più tardi.",
         "err_engine_busy": "Troppe attività torrent attive. Attendi il completamento del download attuale e riprova.",

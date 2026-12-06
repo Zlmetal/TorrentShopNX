@@ -251,6 +251,7 @@
         "err_no_space": "Espace libre insuffisant. Libérez de l'espace sur la carte SD ou la mémoire de la console et réessayez.",
         "err_no_memory": "Mémoire insuffisante. Lancez l'application via title override (maintenez R au lancement d'un jeu) plutôt que depuis l'album.",
         "err_no_peers": "Impossible de récupérer les données de l'essaim : aucun pair ou trop lents. Réessayez plus tard ou choisissez une autre version.",
+        "err_baidu_login": "Votre connexion Baidu Pan a expiré. Scannez à nouveau le code QR dans les paramètres.",
         "err_meta_failed": "Aucun pair n'a fourni les métadonnées du torrent. Réessayez plus tard ou choisissez une autre version.",
         "err_add_torrent": "Impossible de démarrer le torrent : les pairs ne répondent pas ou le moteur est occupé. Réessayez plus tard.",
         "err_engine_busy": "Trop de tâches torrent actives. Attendez la fin du téléchargement en cours et réessayez.",

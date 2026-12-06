@@ -5527,6 +5527,14 @@ bool DownloadManager::startHybridInstall(size_t index) {
         if (!success) {
             util::logLine("download: failed to open hybrid stream hash=" + item.torrent_hash +
                           " index=" + std::to_string(install_file_index));
+            // Read the backend's own reason BEFORE close(): the backend clears its
+            // status there. For Baidu this is how an expired login surfaces; the
+            // generic "no peers" text below would otherwise send the user hunting
+            // for a network problem.
+            std::string open_error;
+            if (item.game_install_source) {
+                open_error = item.game_install_source->lastOpenError();
+            }
             if (item.game_install_source) {
                 item.game_install_source->close();
                 item.game_install_source.reset();
@@ -5539,7 +5547,9 @@ bool DownloadManager::startHybridInstall(size_t index) {
                 }
             }
             item.state = DownloadState::Failed;
-            item.error_message = "Failed to open stream (metadata timeout or error).";
+            item.error_message = open_error.empty()
+                ? std::string("Failed to open stream (metadata timeout or error).")
+                : open_error;
             if (isLocalBackend()) {
                 if (!item.torrent_hash.empty()) {
                     releaseTorrentIfUnneeded(queue_, index, item.torrent_hash);

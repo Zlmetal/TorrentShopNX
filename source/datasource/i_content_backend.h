@@ -85,6 +85,10 @@ public:
     virtual ReadFailureKind lastReadFailure() const { return ReadFailureKind::None; }
     virtual bool shouldFallbackOnReadFailure() const { return false; }
 
+    /// Human-readable reason the last open() returned false (empty when unknown).
+    /// Read this BEFORE close(): a backend may clear its status on close.
+    virtual std::string lastOpenError() const { return std::string(); }
+
     /// Уведомление о смене фазы (для логирования / отладки).
     virtual void onPhaseTransition(StreamState /*from*/, StreamState /*to*/) {}
 
