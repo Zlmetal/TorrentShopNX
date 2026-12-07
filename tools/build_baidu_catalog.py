@@ -61,8 +61,10 @@ COVER_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cov
 # 查询优先级：Langegen 精确 -> ns 精确 -> Langegen 前缀。
 _NS_INDEX = None
 _PREFIX_INDEX = None
+_GM_INDEX = None
 NS_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index_ns.json")
 PREFIX_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index_prefix.json")
+GM_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index_gm.json")
 MIN_PREFIX_KEY = 6  # 前缀索引键的最小归一化长度，短于此不参与匹配（防误配）
 
 
@@ -93,6 +95,13 @@ def load_prefix_index():
     if _PREFIX_INDEX is None:
         _PREFIX_INDEX = _load_json(PREFIX_INDEX_PATH)
     return _PREFIX_INDEX
+
+
+def load_gm_index():
+    global _GM_INDEX
+    if _GM_INDEX is None:
+        _GM_INDEX = _load_json(GM_INDEX_PATH)
+    return _GM_INDEX
 
 
 def normalize_name(s):
@@ -130,8 +139,9 @@ def _index_hit(idx, key):
 def lookup_cover(g):
     """返回 (cover_url, title_id)。
 
-    优先级：Langegen 精确 -> ns 精确（自建图床）-> Langegen 前缀（自建图床，键长 >= MIN_PREFIX_KEY）。
-    自建图床两条索引只回填 cover，不回填 title_id：ns 侧只有 gid（不是 16 位 title_id），
+    优先级：Langegen 精确 -> ns 精确（自建图床）-> gm 精确（GameMall，自建图床）
+            -> Langegen 前缀（自建图床，键长 >= MIN_PREFIX_KEY）。
+    自建图床索引只回填 cover，不回填 title_id：ns/gm 侧只有 gid（不是 16 位 title_id），
     前缀侧的 title_id 来自 Langegen 另一套目录，回填会改动既有字段，故一律留空。
     """
     exact = load_cover_index()
@@ -142,10 +152,16 @@ def lookup_cover(g):
                 return cover, tid
 
     ns = load_ns_index()
+    gm = load_gm_index()
     prefix = load_prefix_index()
     for raw in (g.get("en"), g.get("cn")):
         for key in cover_keys(raw):
             cover, _ = _index_hit(ns, key)
+            if cover:
+                return cover, ""
+    for raw in (g.get("en"), g.get("cn")):
+        for key in cover_keys(raw):
+            cover, _ = _index_hit(gm, key)
             if cover:
                 return cover, ""
     for raw in (g.get("en"), g.get("cn")):
