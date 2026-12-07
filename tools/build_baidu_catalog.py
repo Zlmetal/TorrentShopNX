@@ -65,6 +65,13 @@ _GM_INDEX = None
 NS_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index_ns.json")
 PREFIX_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index_prefix.json")
 GM_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_index_gm.json")
+
+# 百度分享链接编号索引（tools/scan_all_title_ids.py 全量匿名扫描生成）：
+#   {magnet: "0100XXXXXXXXXXXX"}  从分享外层目录名提取的 16 位 title_id。
+# 封面索引没配上 title_id 时按 magnet 兜底；放进仓库以免 CI 重建时丢失。
+_TID_INDEX = None
+TID_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "title_id_index.json")
+
 MIN_PREFIX_KEY = 6  # 前缀索引键的最小归一化长度，短于此不参与匹配（防误配）
 
 
@@ -102,6 +109,12 @@ def load_gm_index():
     if _GM_INDEX is None:
         _GM_INDEX = _load_json(GM_INDEX_PATH)
     return _GM_INDEX
+
+def load_tid_index():
+    global _TID_INDEX
+    if _TID_INDEX is None:
+        _TID_INDEX = _load_json(TID_INDEX_PATH)
+    return _TID_INDEX
 
 
 def normalize_name(s):
@@ -312,6 +325,9 @@ def build_entry(g):
         description += " | " + desc
 
     cover, title_id = lookup_cover(g)
+    if not title_id:
+        # 封面索引没有配到 title_id 时，用全量扫描的分享编号按 magnet 兜底。
+        title_id = load_tid_index().get(url, "")
 
     return {
         "title": title,
@@ -328,10 +344,19 @@ def build_entry(g):
 
 
 def convert(records):
+    # 失效链接过滤：sync_title_ids.py 每日轮转探测，只有连续多次明确失效
+    # （分享不存在/提取码错误）才进 dead_links.json 的 confirmed 列表。
+    dead = _load_json(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "dead_links.json"))
+    dead_urls = {m for m, d in dead.items() if d.get("confirmed")}
+
     entries, seen_urls = [], set()
-    skipped_no_title = skipped_bad_url = skipped_dup = 0
+    skipped_no_title = skipped_bad_url = skipped_dup = skipped_dead = 0
     port_count = 0
     for g in records:
+        if (g.get("baidu") or "") in dead_urls:
+            skipped_dead += 1
+            continue
         e = build_entry(g)
         if e is None:
             if not (g.get("baidu") or "").startswith("http"):
@@ -350,7 +375,8 @@ def convert(records):
     return entries, {
         "input": len(records), "output": len(entries),
         "skipped_no_title": skipped_no_title, "skipped_bad_url": skipped_bad_url,
-        "skipped_dup": skipped_dup, "port_marked": port_count,
+        "skipped_dup": skipped_dup, "skipped_dead": skipped_dead,
+        "port_marked": port_count,
     }
 
 

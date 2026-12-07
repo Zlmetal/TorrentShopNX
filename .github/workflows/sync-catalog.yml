@@ -33,6 +33,15 @@ jobs:
       - name: Fetch Feishu and rebuild catalog
         run: python tools/build_baidu_catalog.py
 
+      - name: Sync title IDs + detect dead links
+        # 新链接自动补号（匿名探测分享目录名），已知链接轮转抽查失效。
+        # 超时/风控不计入失效，连续 2 次明确失效才进 confirmed 黑名单。
+        run: python tools/sync_title_ids.py
+        continue-on-error: true
+
+      - name: Rebuild catalog with updated IDs / dead-link filter
+        run: python tools/build_baidu_catalog.py
+
       - name: Check catalog integrity
         run: python tools/build_baidu_catalog.py --check
 
@@ -41,7 +50,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add resources/catalog_baidu_cn.json
+          git add resources/catalog_baidu_cn.json tools/title_id_index.json tools/dead_links.json
           if git diff --cached --quiet; then
             echo "目录无变化，跳过提交"
           else
