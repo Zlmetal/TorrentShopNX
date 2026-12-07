@@ -72,6 +72,19 @@ GM_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_
 _TID_INDEX = None
 TID_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "title_id_index.json")
 
+# 上游 title_id -> 封面 URL（tools/build_cover_index.py 生成，随仓库入库）。
+# 有合法 title_id 的条目优先用它反查上游原图封面，上游原图质量普遍好于自建图床的模糊填充图。
+_TID2COVER = None
+_REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TID2COVER_PATH = os.path.join(_REPO_DIR, "resources", "cover_by_title_id.json")
+
+# 已确认 title_id 扫错的反例：这些 id 在上游指向完全不同的游戏，反查封面会张冠李戴，
+# 故保留名字匹配得到的封面，不用 title_id 覆盖。
+BAD_TID_COVER = {
+    "010031b0145b4000",  # 即时运动网球 -> 上游是 Road 96
+    "01008bf025f34000",  # 海贼王海洋盛宴 -> 上游是 Kairosoft 64 合集
+}
+
 MIN_PREFIX_KEY = 6  # 前缀索引键的最小归一化长度，短于此不参与匹配（防误配）
 
 
@@ -115,6 +128,13 @@ def load_tid_index():
     if _TID_INDEX is None:
         _TID_INDEX = _load_json(TID_INDEX_PATH)
     return _TID_INDEX
+
+
+def load_tid2cover():
+    global _TID2COVER
+    if _TID2COVER is None:
+        _TID2COVER = {k.lower(): v for k, v in _load_json(TID2COVER_PATH).items()}
+    return _TID2COVER
 
 
 def normalize_name(s):
@@ -328,6 +348,14 @@ def build_entry(g):
     if not title_id:
         # 封面索引没有配到 title_id 时，用全量扫描的分享编号按 magnet 兜底。
         title_id = load_tid_index().get(url, "")
+
+    # 有合法 title_id 且不是已知扫错反例时，优先用上游原图封面（质量好于自建模糊填充图）。
+    # 只覆盖 cover，不改 title_id/其他字段；反例保留名字匹配得到的封面。
+    tid_lc = (title_id or "").lower()
+    if tid_lc and tid_lc not in BAD_TID_COVER:
+        upstream_cover = load_tid2cover().get(tid_lc)
+        if upstream_cover:
+            cover = upstream_cover
 
     return {
         "title": title,
