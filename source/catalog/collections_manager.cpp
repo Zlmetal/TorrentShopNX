@@ -100,7 +100,9 @@ CollectionsManager::CollectionsManager() : collections_(kCollections) {
 }
 
 std::string CollectionsManager::cachePathFor(const std::string& id) {
-    return std::string(TSNX_CACHE_COLLECTIONS) + "/" + id + ".json";
+    // v2: 名单源从 Langegen 切到自有仓库，文件名加版本后缀让旧缓存立即失效，
+    // 避免老用户 24h 内仍读到上游旧名单。旧 id.json 由 7 天清理逻辑回收。
+    return std::string(TSNX_CACHE_COLLECTIONS) + "/" + id + ".v2.json";
 }
 
 bool CollectionsManager::isCacheFresh(const std::string& path, int max_age_seconds) {

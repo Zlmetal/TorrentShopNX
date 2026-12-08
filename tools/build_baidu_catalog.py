@@ -87,6 +87,11 @@ BAD_TID_COVER = {
 
 MIN_PREFIX_KEY = 6  # 前缀索引键的最小归一化长度，短于此不参与匹配（防误配）
 
+# gamer520 移植版块爬取的百度分享（tools/crawl_ports_baidu.py 产出）。
+# 这些是 homebrew 移植，标题带 [NRO][homebrew] + genre 含 homebrew，
+# 会被 isHomebrewGame() 识别进「移植游戏」板块。
+PORTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ports_baidu.json")
+
 
 def _load_json(path):
     try:
@@ -357,6 +362,11 @@ def build_entry(g):
         if upstream_cover:
             cover = upstream_cover
 
+    # 中文标签：目录里全是中文游戏，明确标出界面语言为中文，UI 的「语言」badge 才显示。
+    # 英文名保留在标题括号里，但界面语言按中文处理（飞书游戏社表即全中文条目）。
+    interface_lang = "中文"
+    voice_lang = "中文" if re.search(r"国语|中文配音|汉化配音|国配", desc + tag, re.I) else ""
+
     return {
         "title": title,
         "title_id": title_id,
@@ -368,6 +378,8 @@ def build_entry(g):
         "multiplayer": players,
         "description": description,
         "cover": clean(cover),
+        "interface_lang": interface_lang,
+        "voice_lang": voice_lang,
     }
 
 
@@ -400,11 +412,26 @@ def convert(records):
         if "移植" in e["genre"]:
             port_count += 1
         entries.append(e)
+
+    # 合并 gamer520 爬取的移植游戏（自带移植/homebrew 标签、语言判断）。
+    # 按 magnet 去重，避免与飞书条目重复；移植条目不符合 SAX 花括号约束，
+    # 这里顺手用 clean() 过滤。
+    ports_merged = 0
+    ports = _load_json(PORTS_PATH)
+    if isinstance(ports, list):
+        for p in ports:
+            url = str(p.get("magnet") or "")
+            if not url.startswith("http") or "?" not in url or url in seen_urls:
+                continue
+            entry = {k: clean(v) for k, v in p.items()}
+            seen_urls.add(url)
+            entries.append(entry)
+            ports_merged += 1
     return entries, {
         "input": len(records), "output": len(entries),
         "skipped_no_title": skipped_no_title, "skipped_bad_url": skipped_bad_url,
         "skipped_dup": skipped_dup, "skipped_dead": skipped_dead,
-        "port_marked": port_count,
+        "port_marked": port_count, "ports_merged": ports_merged,
     }
 
 

@@ -45,16 +45,21 @@ jobs:
       - name: Check catalog integrity
         run: python tools/build_baidu_catalog.py --check
 
+      - name: Rebuild own collections (new_release / top_100 / categories)
+        # 从上游抓固定名单 -> 按 C++ 同款匹配逻辑剔除目录中不存在的游戏；
+        # new_release 按飞书发售日 + 移植游戏发布时间倒序重生成。
+        run: python tools/generate_collections.py
+
       - name: Commit if changed
         shell: bash
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add resources/catalog_baidu_cn.json tools/title_id_index.json tools/dead_links.json
+          git add resources/catalog_baidu_cn.json tools/title_id_index.json tools/dead_links.json resources/collections/
           if git diff --cached --quiet; then
-            echo "目录无变化，跳过提交"
+            echo "目录/名单无变化，跳过提交"
           else
             COUNT=$(python3 -c "import json;print(len(json.load(open('resources/catalog_baidu_cn.json'))))")
-            git commit -m "chore(catalog): 同步飞书游戏社目录 ($COUNT 款, $(date -u +%Y-%m-%d))"
+            git commit -m "chore(catalog): 同步飞书目录 ($COUNT 款) + 自有名单 ($(date -u +%Y-%m-%d))"
             git push origin HEAD:feature/baidu-pan-backend
           fi

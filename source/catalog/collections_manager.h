@@ -65,8 +65,10 @@ private:
     std::vector<CollectionInfo> collections_;
 };
 
+// 自有名单仓库：由 tools/generate_collections.py + CI 每天重生成，随本仓库推送。
+// 原来指向 Langegen/switch-game-collection，现改到本 fork 的 resources/collections/。
 constexpr const char* kCollectionsBaseUrl =
-    "https://raw.githubusercontent.com/Langegen/switch-game-collection/refs/heads/main/";
+    "https://raw.githubusercontent.com/Zlmetal/TorrentShopNX/refs/heads/feature/baidu-pan-backend/resources/collections/";
 
 
 } // namespace catalog
