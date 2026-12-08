@@ -1606,8 +1606,9 @@ void FileSelectView::renderOtherFilesTree(const OtherFileTreeNode& node, int dep
         std::string rowKey = "folder:" + sub.fullPath;
         focusMap[rowKey] = row;
 
-        // Button A: expand / collapse
-        row->registerClickAction([this, path = sub.fullPath](brls::View*) {
+        // Button Y: expand / collapse (moved off the primary action so users
+        // can actually uncheck default-selected mod folders with A/click).
+        auto toggleExpand = [this, path = sub.fullPath](brls::View*) {
             if (expandedFolders_.count(path)) {
                 expandedFolders_.erase(path);
             } else {
@@ -1616,9 +1617,12 @@ void FileSelectView::renderOtherFilesTree(const OtherFileTreeNode& node, int dep
             focusedKey_ = "folder:" + path;
             rebuildSwitchFileList();
             return true;
-        });
+        };
 
-        // Button Y: toggle folder selection in-place
+        // Button A / click: toggle whole folder selection in-place.
+        // FIX (m13178): previously A expanded the folder and the selection
+        // toggle was only on Y. Default-checked mod folders therefore looked
+        // impossible to uncheck. Selection is now the primary action.
         auto toggleFolder = [this, indices = sub.allFileIndices](brls::View*) {
             bool allSelected = true;
             for (size_t idx : indices) {
@@ -1638,7 +1642,8 @@ void FileSelectView::renderOtherFilesTree(const OtherFileTreeNode& node, int dep
             updateSummaryUi();
             return true;
         };
-        row->registerAction("app/fileselect/toggle_folder"_i18n, brls::ControllerButton::BUTTON_Y, toggleFolder);
+        row->registerClickAction(toggleFolder);
+        row->registerAction("app/downloads/expand"_i18n, brls::ControllerButton::BUTTON_Y, toggleExpand);
 
         fileListBox->addView(row);
 
