@@ -334,6 +334,7 @@
         "fat32_all_files_too_large": "Minden fájl meghaladja a 4 GB-ot, és nem menthető el FAT32 kártyára",
         "group_uninstalled": "NINCS TELEPÍTVE",
         "group_other": "EGYÉB FÁJLOK",
+        "group_mod": "FORDÍTÁSOK ÉS MODEK",
         "group_installed": "TELEPÍTVE",
         "no_files": " (nincs fájl)",
         "probing": "Fájllista lekérése… ",

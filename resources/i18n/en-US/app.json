@@ -334,6 +334,7 @@
         "fat32_all_files_too_large": "All files exceed 4 GB and cannot be saved to a FAT32 card",
         "group_uninstalled": "NOT INSTALLED",
         "group_other": "OTHER FILES",
+        "group_mod": "TRANSLATIONS & MODS",
         "group_installed": "INSTALLED",
         "no_files": "  (no files)",
         "probing": "Fetching file list... ",

@@ -351,6 +351,7 @@
         "loc_nand": "主機記憶體 (NAND)",
         "group_uninstalled": "未安裝的檔案",
         "group_other": "其他檔案",
+        "group_mod": "漢化與MOD",
         "group_installed": "已安裝的檔案",
         "no_files": "此種子內找不到有效檔案",
         "probing": "正在取得檔案清單...",

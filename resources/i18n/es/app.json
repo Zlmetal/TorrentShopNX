@@ -351,6 +351,7 @@
         "loc_nand": "Memoria interna (NAND)",
         "group_uninstalled": "Archivos no instalados",
         "group_other": "Otros archivos",
+        "group_mod": "Traducciones y mods",
         "group_installed": "Ya instalados",
         "no_files": "No hay archivos en este torrent",
         "probing": "Obteniendo metadatos...",

@@ -203,6 +203,53 @@ namespace util {
         return "";
     }
 
+    // Detect LayeredFS / translation mod files inside a share. These are
+    // non-package files living under romfs/exefs/cheats or inside a mod-ish
+    // directory (汉化包, mods, 金手指 ...). The file-select UI uses this to group
+    // them separately from plain "other files" and auto-select them by default.
+    inline bool isModFilePath(const std::string& raw_name) {
+        std::string lower = toLowerUtf8(raw_name);
+        for (char& c : lower) {
+            if (c == '\\') c = '/';
+        }
+        // Game packages are never mods.
+        static const char* kPkgExts[] = {".nsp", ".nsz", ".xci", ".xcz"};
+        for (const char* ext : kPkgExts) {
+            if (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ext) == 0) {
+                return false;
+            }
+        }
+        // LayeredFS / Atmosphere path segments. Require a trailing '/' so a
+        // plain file named "romfs.txt" is not mistaken for the directory.
+        auto hasDir = [&](const char* seg) -> bool {
+            std::string s(seg);
+            size_t pos = 0;
+            while ((pos = lower.find(s, pos)) != std::string::npos) {
+                bool leftOk = (pos == 0 || lower[pos - 1] == '/');
+                size_t after = pos + s.size();
+                bool rightOk = (after < lower.size() && lower[after] == '/');
+                if (leftOk && rightOk) return true;
+                pos = after;
+            }
+            return false;
+        };
+        if (hasDir("romfs") || hasDir("exefs") || hasDir("cheats")) return true;
+        if (hasDir("atmosphere") || hasDir("contents") || hasDir("titles")) return true;
+        // Mod-ish directory names (UTF-8 byte substrings; toLowerUtf8 leaves
+        // multibyte bytes untouched, so byte-wise find is safe here).
+        static const char* kModNames[] = {
+            "\xe6\xb1\x89\xe5\x8c\x96",                 // 汉化
+            "\xe8\xa1\xb5\xe4\xb8\x81",                 // 补丁
+            "\xe7\xbf\xbb\xe8\xaf\x91",                 // 翻译
+            "\xe9\x87\x91\xe6\x89\x8b\xe6\x8c\x87",     // 金手指
+            "mod", "mods", "translation", "cheat",
+        };
+        for (const char* n : kModNames) {
+            if (lower.find(n) != std::string::npos) return true;
+        }
+        return false;
+    }
+
     inline ComponentClassification classifyDownloadComponent(const std::string& raw_name, const std::string& parent_title = "") {
         ComponentClassification res;
         std::string filename = raw_name;

@@ -3,6 +3,7 @@
 #include "style/HeaderHints.hpp"
 #include "dashboard/DashboardIcon.hpp"
 #include "../utils/file_ops.h"
+#include "../utils/string_utils.h"
 #include "../utils/i18n_plural.h"
 #include "DownloadUiManager.hpp"
 #include "../download/game_stage_utils.h"
@@ -1123,10 +1124,23 @@ void FileSelectView::startProbe() {
                             : false;
                     }
                     selected_ = selectLatestSwitchFiles(candidates, noInstall_);
+                    // Auto-select translation/mod files (LayeredFS dumps under
+                    // 汉化包/contents/<tid>/romfs etc.). These are the reason a
+                    // user picks a Chinese-localized share; without this the
+                    // 100+ scattered files stay buried in the collapsed "other"
+                    // group and get skipped.
+                    int modSelected = 0;
+                    for (size_t i = 0; i < files_.size(); ++i) {
+                        if (util::isModFilePath(files_[i].name)) {
+                            selected_[i] = true;
+                            ++modSelected;
+                        }
+                    }
                     bool anySelected = std::any_of(selected_.begin(), selected_.end(), [](bool v) { return v; });
                     if (noInstall_ && !anySelected && isFat) {
                         brls::Application::notify("app/fileselect/fat32_all_files_too_large"_i18n);
                     }
+                    util::logLine("FileSelectView: auto-selected " + std::to_string(modSelected) + " mod files");
                 }
                 setLeftState(LeftState::List);
                 calculateUncompressedSizes();
@@ -1987,24 +2001,36 @@ void FileSelectView::rebuildSwitchFileList(bool keepRightFocus) {
         }
     }
 
-    // 2. Group: OTHER FILES (tree view, only when non-empty)
+    // 2/3. Groups: MOD / TRANSLATION FILES and OTHER FILES (tree views).
+    // Split translation/mod dumps (汉化包/contents/<tid>/romfs ...) into their
+    // own group so they are visible and individually selectable instead of
+    // being buried in the collapsed "other files" tree.
+    std::vector<size_t> modIndices;
     std::vector<size_t> otherIndices;
+    uint64_t modBytes = 0;
     uint64_t otherBytes = 0;
     for (size_t i = 0; i < files_.size(); ++i) {
-        if (!isSwitchGameFile(files_[i].name)) {
+        if (isSwitchGameFile(files_[i].name)) continue;
+        if (util::isModFilePath(files_[i].name)) {
+            modIndices.push_back(i);
+            modBytes += files_[i].size;
+        } else {
             otherIndices.push_back(i);
             otherBytes += files_[i].size;
         }
     }
-    if (!otherIndices.empty()) {
-        addSectionHeader("app/fileselect/group_other"_i18n, otherIndices.size(), otherBytes, !anySectionDrawn);
+
+    auto renderTreeGroup = [this, &focusMap, &anySectionDrawn, &addSectionHeader](
+            const std::vector<size_t>& indices, uint64_t bytes, const std::string& caption) {
+        if (indices.empty()) return;
+        addSectionHeader(caption, indices.size(), bytes, !anySectionDrawn);
         anySectionDrawn = true;
 
         std::string basePrefix = computeBaseFolder(files_);
         if (!basePrefix.empty()) basePrefix += "/";
 
         OtherFileTreeNode rootNode;
-        for (size_t i : otherIndices) {
+        for (size_t i : indices) {
             std::string normPath = files_[i].name;
             std::replace(normPath.begin(), normPath.end(), '\\', '/');
 
@@ -2048,7 +2074,11 @@ void FileSelectView::rebuildSwitchFileList(bool keepRightFocus) {
         }
 
         renderOtherFilesTree(rootNode, 0, focusMap);
-    }
+    };
+
+    // Mods first so the Chinese-localization files are front and center.
+    renderTreeGroup(modIndices, modBytes, "app/fileselect/group_mod"_i18n);
+    renderTreeGroup(otherIndices, otherBytes, "app/fileselect/group_other"_i18n);
 
     // 3. Group: INSTALLED (only when non-empty; collapsible spoiler if uninstalled exist)
     if (!installedIndices.empty()) {

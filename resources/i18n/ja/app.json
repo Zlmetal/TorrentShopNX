@@ -351,6 +351,7 @@
         "loc_nand": "本体メモリー (NAND)",
         "group_uninstalled": "未インストールのファイル",
         "group_other": "その他のファイル",
+        "group_mod": "翻訳・MOD",
         "group_installed": "インストール済み",
         "no_files": "ファイルが見つかりません",
         "probing": "メタデータを取得中...",

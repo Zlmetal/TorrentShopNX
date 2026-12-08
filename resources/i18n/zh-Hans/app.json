@@ -351,6 +351,7 @@
         "loc_nand": "内置闪存 (NAND)",
         "group_uninstalled": "未安装的文件",
         "group_other": "其他文件",
+        "group_mod": "汉化与MOD",
         "group_installed": "已安装的文件",
         "no_files": "该种子内未找到有效文件",
         "probing": "正在获取元数据...",

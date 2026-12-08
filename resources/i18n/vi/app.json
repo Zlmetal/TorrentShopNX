@@ -334,6 +334,7 @@
         "fat32_all_files_too_large": "Tất cả tệp đều vượt quá 4 GB và không thể lưu vào thẻ FAT32",
         "group_uninstalled": "CHƯA CÀI ĐẶT",
         "group_other": "TỆP KHÁC",
+        "group_mod": "BẢN DỊCH VÀ MOD",
         "group_installed": "ĐÃ CÀI ĐẶT",
         "no_files": "  (không có tệp)",
         "probing": "Đang tải danh sách tệp... ",
