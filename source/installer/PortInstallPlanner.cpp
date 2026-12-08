@@ -1140,7 +1140,12 @@ PortInstallPlan PortInstallPlanner::analyze(const std::string& release_title,
             }
             const Entry& fe = entries[best];
             forwarderOf[owner.first].push_back(fe.idx);
-            plan.file_destinations[fe.idx] = std::string(TSNX_CACHE_TMP) + "/" + fileNameOf(fe.raw);
+            // NOTE: never land a forwarder NSP under its original share name here.
+            // Share names often contain CJK/space (e.g. "SS水浒演武风云再起 日版.nsp");
+            // Switch stdio fopen("wb") on sdmc: fails on such UTF-8 paths. Keep the
+            // original name only in forwarder_nsp_name for UI/title-id; use an
+            // ASCII-only temp path for the actual download.
+            plan.file_destinations[fe.idx] = std::string(TSNX_CACHE_TMP) + "/forwarder_" + std::to_string(fe.idx) + ".nsp";
             if (owner.first < 0) {
                 plan.common_forwarder_indices.push_back(fe.idx);
                 if (plan.forwarder_nsp_index < 0) {
@@ -1643,7 +1648,9 @@ bool PortInstallPlanner::analyzeWithRecipe(const PortRecipe& recipe,
                 if (pos < 0) { out_error = "NSP not found: " + step.from; return false; }
                 const Entry& e = entries[static_cast<size_t>(pos)];
                 if (!isNspFile(e.lowerFile)) { out_error = "not an NSP: " + step.from; return false; }
-                if (!setDest(static_cast<size_t>(pos), std::string(TSNX_CACHE_TMP) + "/" + e.segs.back())) return false;
+                // ASCII-only temp name: e.segs.back() is the raw share filename and
+                // may contain CJK/space, which Switch stdio fopen cannot create.
+                if (!setDest(static_cast<size_t>(pos), std::string(TSNX_CACHE_TMP) + "/forwarder_" + std::to_string(entries[static_cast<size_t>(pos)].idx) + ".nsp")) return false;
                 pv.forwarder_nsp_indices.push_back(e.idx);
                 nspEntries.insert(static_cast<size_t>(pos));
                 users[static_cast<size_t>(pos)].insert(static_cast<int>(v));

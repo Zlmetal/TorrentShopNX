@@ -2060,6 +2060,9 @@ static void portInstallWorker(std::shared_ptr<datasource::IDataSource> source,
             }
         }
         if (!f) {
+            // Ensure the parent dir exists via libnx fs (stdio journal path can be
+            // unreliable on sdmc:), then create the file.
+            tsnx_ensure_parent_dirs(resolved_dest.c_str());
             util::prepareBigFile(resolved_dest, file_size);
             f = std::fopen(resolved_dest.c_str(), "wb");
         }
@@ -2451,7 +2454,9 @@ static void portInstallWorker(std::shared_ptr<datasource::IDataSource> source,
         auto nit = plan->file_destinations.find(forwarder_nsp_idx);
         std::string nsp_dest = nit != plan->file_destinations.end() ? nit->second : std::string();
         if (nsp_dest.empty()) {
-            nsp_dest = std::string(TSNX_CACHE_TMP) + "/" + nsp_name;
+            // ASCII-only temp name: the original share name (nsp_name) may contain
+            // CJK/space and Switch stdio fopen("wb") on sdmc: fails on such paths.
+            nsp_dest = std::string(TSNX_CACHE_TMP) + "/forwarder_" + std::to_string(forwarder_nsp_idx) + ".nsp";
         }
         // The temporary NSP is removed on every way out of this iteration.
         struct TmpFileGuard {
