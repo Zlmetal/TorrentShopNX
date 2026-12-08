@@ -1086,6 +1086,23 @@ PortInstallPlan PortInstallPlanner::analyze(const std::string& release_title,
         plan.port_game_name = !withNro.empty() ? withNro : (!any.empty() ? any : sanitizeTitle(release_title));
     }
 
+    // Detect a "pure NSP release": the share contains only NSP files, no NRO and
+    // no other game payload. Some transplant ports ship exactly that — the big
+    // NSP(s) ARE the game, not tiny forwarder shortcuts. Keep them as installable
+    // items: they flow into the common forwarder list and get installed by
+    // HybridNspInstaller in ETAP 4 of portInstallWorker.
+    bool nsp_only_release = false;
+    if (has_nsp && !has_nro) {
+        bool other_payload = false;
+        for (const auto& e : entries) {
+            if (e.segs.empty() || e.unsafe) continue;
+            if (isNspFile(e.lowerFile) || isJunkFile(e.lowerFile)) continue;
+            other_payload = true;
+            break;
+        }
+        nsp_only_release = !other_payload;
+    }
+
     // 7. Forwarders: per owner (a variant or common), one per title ID: a release
     //    with two games (C&C Tiberian Dawn + Red Alert) has two shortcuts.
     std::map<int, std::map<std::string, std::vector<size_t>>> nspByOwner;   // owner -> title ID -> NSPs
@@ -1096,7 +1113,7 @@ PortInstallPlan PortInstallPlanner::analyze(const std::string& release_title,
             plan.skipped_files[e.idx] = "unsafe path";
             continue;
         }
-        if (e.size > kMaxForwarderSize) {
+        if (e.size > kMaxForwarderSize && !nsp_only_release) {
             plan.skipped_files[e.idx] = "NSP too big for a forwarder";
             continue;
         }
@@ -1105,7 +1122,11 @@ PortInstallPlan PortInstallPlanner::analyze(const std::string& release_title,
             continue;
         }
         auto uv = unitVariant.find(e.unit);
-        nspByOwner[uv != unitVariant.end() ? uv->second : -1][titleIdOf(e.segs.back())].push_back(i);
+        // For a pure-NSP release each NSP is its own game: never dedupe by title ID
+        // (several parts of one移植 game can share an ID), keep every part.
+        const std::string nspGroup = nsp_only_release
+            ? ("#" + std::to_string(i)) : titleIdOf(e.segs.back());
+        nspByOwner[uv != unitVariant.end() ? uv->second : -1][nspGroup].push_back(i);
     }
     std::map<int, std::vector<int>> forwarderOf;   // owner -> file indices
     for (auto& owner : nspByOwner) {

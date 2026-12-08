@@ -92,6 +92,12 @@ MIN_PREFIX_KEY = 6  # 前缀索引键的最小归一化长度，短于此不参�
 # 会被 isHomebrewGame() 识别进「移植游戏」板块。
 PORTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ports_baidu.json")
 
+# gamer520 移植文章的 og:image 封面（转竖 368x600 存自建图床 Zlmetal/tsnx-covers）。
+# 由 tools/crawl_ports_baidu.py 抓取、tools/fetch_covers.py 转图生成：
+#   {文章id: {"c": 图床URL}}
+# 按移植条目的 source_url 里 /<id>.html 取封面。
+PORT_COVER_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "port_cover_index.json")
+
 
 def _load_json(path):
     try:
@@ -140,6 +146,27 @@ def load_tid2cover():
     if _TID2COVER is None:
         _TID2COVER = {k.lower(): v for k, v in _load_json(TID2COVER_PATH).items()}
     return _TID2COVER
+
+
+_PORT_COVER_INDEX = None
+
+
+def load_port_cover_index():
+    global _PORT_COVER_INDEX
+    if _PORT_COVER_INDEX is None:
+        _PORT_COVER_INDEX = _load_json(PORT_COVER_INDEX_PATH)
+    return _PORT_COVER_INDEX
+
+
+def port_cover_for(p):
+    """按 gamer520 移植条目的 source_url（/<id>.html）取 og:image 封面 URL。"""
+    m = re.search(r"/(\d+)\.html", str(p.get("source_url") or ""))
+    if not m:
+        return ""
+    hit = load_port_cover_index().get(m.group(1))
+    if isinstance(hit, dict):
+        return clean(hit.get("c") or "")
+    return clean(hit) if isinstance(hit, str) else ""
 
 
 def normalize_name(s):
@@ -424,6 +451,12 @@ def convert(records):
             if not url.startswith("http") or "?" not in url or url in seen_urls:
                 continue
             entry = {k: clean(v) for k, v in p.items()}
+            # 移植文章 og:image 封面（自建图床竖图）。移植条目无 title_id，
+            # 不走上游反查，这里直接按 source_url 的文章 id 取封面。
+            if not entry.get("cover"):
+                pc = port_cover_for(p)
+                if pc:
+                    entry["cover"] = pc
             seen_urls.add(url)
             entries.append(entry)
             ports_merged += 1
