@@ -48,6 +48,11 @@ PORT_KEYWORDS = (
 # tag 字段里明确带「移植」的一律算移植；其余靠关键词。
 MIN_RECORDS = 6000  # 低于此数视为抓取异常，拒绝覆盖已有目录
 
+# 移植游戏界面语言判定：只有文章标题明确带这些标注才算中文界面。
+# 仅中文游戏名（如「水浒演武」）不算 —— 用户 m14471 口径：飞书游戏全标中文是对的，
+# 只有移植游戏需要按「注明汉化/中文版一类的才有中文」逐条判断。
+PORT_CN_MARK = ("中文", "汉化", "漢化", "国语", "國語", "简中", "繁中", "简体", "繁体", "chs", "cht")
+
 # 封面映射表：按游戏名（英文优先、中文次之）匹配公开封面库。
 # 由 tools/build_cover_index.py 生成：
 #   {归一化名: {"c": cover_url, "t": title_id}}  （约 9500 条，源自 switch-game-collection）
@@ -451,6 +456,12 @@ def convert(records):
             if not url.startswith("http") or "?" not in url or url in seen_urls:
                 continue
             entry = {k: clean(v) for k, v in p.items()}
+            # 移植游戏界面语言重判（只针对移植条目，飞书游戏不动）：
+            # 只有文章标题明确带「汉化/中文版/官方中文/国语/简中/繁中」等标注才算中文界面；
+            # 光有中文游戏名（如「水浒演武」「红色警戒2」）不代表界面是中文，标英语。
+            raw_title = re.match(r"移植游戏\s*(.*?)\s*\|\s*发布:", str(p.get("description", "")))
+            raw = (raw_title.group(1) if raw_title else str(p.get("title", ""))).lower()
+            entry["interface_lang"] = "中文" if any(k in raw for k in PORT_CN_MARK) else "英语"
             # 移植文章 og:image 封面（自建图床竖图）。移植条目无 title_id，
             # 不走上游反查，这里直接按 source_url 的文章 id 取封面。
             if not entry.get("cover"):

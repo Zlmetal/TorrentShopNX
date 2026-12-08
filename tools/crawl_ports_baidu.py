@@ -167,7 +167,9 @@ def convert(raw_path, out_path, today):
         # 始终从原始标题重新解析（raw 里可能残留旧版抓错的 cn/en，如把 V1.0.2 当英文名）
         title, en = parse_title(r["title"])
         display = f"{title} ({en})" if en and en != title else title
-        is_cn = has_chinese(title) or any(k.lower() in r["title"].lower() for k in CN_MARK)
+        # 只有标题明确带汉化/中文版/官方中文/国语等标注才算中文界面；
+        # 光有中文游戏名（如「水浒演武」）不代表游戏界面是中文，不能据此标中文。
+        is_cn = any(k.lower() in r["title"].lower() for k in CN_MARK)
         pub = r.get("publish_date") or today
         parts = ["移植", "homebrew"]  # genre：移植 badge + homebrew 让 isHomebrewGame 认出
         # 标题补 [NRO]/[homebrew] 标记，满足 isHomebrewGame 的 NRO+homebrew 双条件
