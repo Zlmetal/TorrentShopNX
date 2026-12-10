@@ -30,6 +30,9 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
                     "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# 反清空保护：站点被风控/改版导致条目骤减时，保留上一版数据，绝不写空目录。
+MIN_PORTS = 30
+
 # 中文性标注关键词（标题/正文里出现即认为含中文）
 CN_MARK = ("中文", "汉化", "漢化", "国语", "國語", "简中", "繁中", "简体", "繁体", "CHS", "CHT")
 # 标题里表明是 NRO/移植的形态
@@ -37,8 +40,17 @@ NRO_MARK = re.compile(r"\bNRO\b|\bNSZ\b|\bNSP\b", re.I)
 
 
 def get(url, timeout=25):
-    req = urllib.request.Request(url, headers=UA)
-    return urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "replace")
+    # 站点偶尔第一次请求会连接失败，带退避重试，避免整页漏抓。
+    last_err = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers=UA)
+            return urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "replace")
+        except Exception as e:
+            last_err = e
+            if attempt < 2:
+                time.sleep(0.6 * (attempt + 1))
+    raise last_err
 
 
 def has_chinese(s):
@@ -92,6 +104,11 @@ def parse_title(title):
 
 
 def crawl(p1, p2, out):
+    # 读现有 raw 作为基底：偶发抓取失败时保留旧条目，不让目录缩水。
+    existing = {}
+    if os.path.exists(out):
+        for r in json.load(open(out, encoding="utf-8")):
+            existing[str(r.get("id"))] = r
     results, seen = [], set()
     for page in range(p1, p2 + 1):
         url = BASE + ("" if page == 1 else f"/page/{page}")
@@ -112,20 +129,31 @@ def crawl(p1, p2, out):
                 h = get(au)
             except Exception as e:
                 print("  失败", pid, e, flush=True)
+                if pid in existing:
+                    results.append(existing[pid])  # 抓取失败保留旧条目
                 continue
             title, baidu, quark, size, pub = parse_article(h)
-            if not baidu or "pan.baidu.com" not in baidu:
-                continue
-            if "?" not in baidu:
+            # 抓取失败（页面异常无链接）时沿用旧条目，不丢数据。
+            if not baidu or "pan.baidu.com" not in baidu or "?" not in baidu:
+                if pid in existing:
+                    results.append(existing[pid])
                 continue
             cn, en = parse_title(title)
             results.append({"id": pid, "title": title, "url": au,
                             "baidu": baidu, "quark": quark, "size": size,
                             "cn": cn, "en": en, "publish_date": pub})
             print(f"  [{len(results)}] {title[:44]} | {pub or '-'} | {baidu[-12:]}", flush=True)
+    # 本轮列表里没出现的旧文章（列表页抓取失败）也保留，宁多勿少。
+    for pid, r in existing.items():
+        if pid not in seen:
+            results.append(r)
+            seen.add(pid)
+    b = sum(1 for r in results if r.get("baidu"))
+    if len(results) < MIN_PORTS:
+        print(f"=== 拒绝写入: 仅 {len(results)} 篇 < 阈值 {MIN_PORTS}，疑似站点改版/风控，保留上一版 ===", flush=True)
+        return None
     with open(out, "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=1)
-    b = sum(1 for r in results if r.get("baidu"))
     print(f"=== 完成: {len(results)} 篇入库, 百度 {b} ===", flush=True)
     return results
 
@@ -156,6 +184,13 @@ def backfill(raw_path):
 
 def convert(raw_path, out_path, today):
     raw = json.load(open(raw_path, encoding="utf-8"))
+    # 沿用已有条目的 crawl_date，只有新增条目才写今天，避免内容没变化时天天改日期触发无意义重编。
+    old_crawl = {}
+    if os.path.exists(out_path):
+        for e in json.load(open(out_path, encoding="utf-8")):
+            u = e.get("source_url")
+            if u and e.get("crawl_date"):
+                old_crawl[u] = e["crawl_date"]
     entries = []
     skipped = 0
     for r in raw:
@@ -189,10 +224,13 @@ def convert(raw_path, out_path, today):
             "voice_lang": "",
             "content_type": "homebrew",
             "image_format": "nro",
-            "crawl_date": today,
+            "crawl_date": old_crawl.get(r.get("url", ""), today),
             "publish_date": pub,
             "source_url": r.get("url", ""),
         })
+    if len(entries) < MIN_PORTS:
+        print(f"拒绝转换: 仅 {len(entries)} 条 < 阈值 {MIN_PORTS}，疑似原始数据异常，保留上一版", flush=True)
+        return None
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(entries, f, ensure_ascii=False, indent=1)
     print(f"转换 {len(entries)} 条 -> {out_path}（过滤非游戏 {skipped} 条；"
@@ -213,11 +251,13 @@ def main():
     a = ap.parse_args()
     if a.crawl:
         p1, p2 = (int(x) for x in a.pages.split(","))
-        crawl(p1, p2, a.raw)
+        if crawl(p1, p2, a.raw) is None:
+            raise SystemExit(2)  # 反清空触发：站点异常，CI 跳过 convert
     if a.backfill:
         backfill(a.raw)
     if a.convert:
-        convert(a.raw, a.out, a.today)
+        if convert(a.raw, a.out, a.today) is None:
+            raise SystemExit(2)  # 反清空触发：保留上一版
     if not (a.crawl or a.backfill or a.convert):
         ap.print_help()
 
