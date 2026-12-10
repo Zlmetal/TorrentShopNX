@@ -16,11 +16,26 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    env:
+      # PAT 没配时自动跳过封面链路，主目录同步照常跑（不至于整条 workflow 挂掉）。
+      COVER_TOKEN_SET: ${{ secrets.COVER_REPO_TOKEN != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: feature/baidu-pan-backend
+
+      # 图床仓库用跨仓库 PAT checkout：GITHUB_TOKEN 无法推别的仓库。
+      # 需在仓库 Settings > Secrets > Actions 配 COVER_REPO_TOKEN（对 Zlmetal/tsnx-covers 有写权限的 classic PAT）。
+      - name: Checkout cover repo
+        if: env.COVER_TOKEN_SET == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: Zlmetal/tsnx-covers
+          token: ${{ secrets.COVER_REPO_TOKEN }}
+          path: cover-repo
+          ref: main
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -28,7 +43,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install deps
-        run: pip install requests
+        run: pip install requests pillow
 
       - name: Crawl gamer520 ports (移植游戏)
         # 从 gamer520 移植版块爬取最新百度链接，合并进 ports_raw.json / ports_baidu.json，
@@ -40,6 +55,31 @@ jobs:
           python tools/crawl_ports_baidu.py --crawl --pages 1,3 \
             --raw tools/ports_raw.json --convert --out tools/ports_baidu.json \
             --today $(date -u +%Y%m%d)
+
+      - name: Fetch new port covers -> cover repo
+        if: env.COVER_TOKEN_SET == 'true'
+        # 每天新爬到的移植游戏补 og:image 封面：转竖 368x600 存图床，写 port_cover_index.json。
+        # 图床路径由 COVER_REPO_DIR 指向上面 checkout 的 cover-repo。
+        env:
+          COVER_REPO_DIR: ${{ github.workspace }}/cover-repo
+        run: python tools/fetch_port_covers.py
+
+      - name: Push covers to cover repo
+        if: env.COVER_TOKEN_SET == 'true'
+        # 仅当有新图或索引变化时提交，避免空提交。显式带 PAT，避免与主仓 GITHUB_TOKEN 串味。
+        working-directory: cover-repo
+        env:
+          COVER_TOKEN: ${{ secrets.COVER_REPO_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A covers/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(covers): 每日新增移植封面 ($(date -u +%Y-%m-%d))"
+            git push "https://x-access-token:${COVER_TOKEN}@github.com/Zlmetal/tsnx-covers.git" HEAD:main
+          else
+            echo "图床无新增，跳过"
+          fi
 
       - name: Fetch Feishu and rebuild catalog
         run: python tools/build_baidu_catalog.py
@@ -67,7 +107,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add resources/catalog_baidu_cn.json tools/title_id_index.json tools/dead_links.json resources/collections/ \
-                  tools/ports_raw.json tools/ports_baidu.json
+                  tools/ports_raw.json tools/ports_baidu.json tools/port_cover_index.json
           if git diff --cached --quiet; then
             echo "目录/名单无变化，跳过提交"
           else

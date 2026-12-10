@@ -30,7 +30,9 @@ UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/120.0.0.0 Safari/537.36")
 TARGET_W, TARGET_H = 368, 600
 PORTRAIT_RATIO = 0.75  # 宽/高 >= 0.75 视为竖图或近方图，直接使用
-OUT_DIR = "/tmp/tsnx-covers/covers"
+# 图床仓库位置：CI 里由 COVER_REPO_DIR 指向 checkout 下来的图床仓库；本地默认 /tmp/tsnx-covers。
+COVER_REPO_DIR = os.environ.get("COVER_REPO_DIR", "/tmp/tsnx-covers")
+OUT_DIR = os.path.join(COVER_REPO_DIR, "covers")
 BUILD_DIR = "/tmp/cover_build"
 MANIFEST = os.path.join(BUILD_DIR, "manifest.json")
 FAILED = os.path.join(BUILD_DIR, "failed.json")
