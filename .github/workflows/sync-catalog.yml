@@ -30,6 +30,17 @@ jobs:
       - name: Install deps
         run: pip install requests
 
+      - name: Crawl gamer520 ports (移植游戏)
+        # 从 gamer520 移植版块爬取最新百度链接，合并进 ports_raw.json / ports_baidu.json，
+        # 再由下面的 build_baidu_catalog.py 合并进主目录。
+        # 脚本内置反清空保护：偶发抓失败会沿用旧条目，条目骤减则拒绝写入并退出码 2；
+        # continue-on-error 确保站点风控/改版时爬虫异常不阻断主目录同步。
+        continue-on-error: true
+        run: |
+          python tools/crawl_ports_baidu.py --crawl --pages 1,3 \
+            --raw tools/ports_raw.json --convert --out tools/ports_baidu.json \
+            --today $(date -u +%Y%m%d)
+
       - name: Fetch Feishu and rebuild catalog
         run: python tools/build_baidu_catalog.py
 
@@ -55,7 +66,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add resources/catalog_baidu_cn.json tools/title_id_index.json tools/dead_links.json resources/collections/
+          git add resources/catalog_baidu_cn.json tools/title_id_index.json tools/dead_links.json resources/collections/ \
+                  tools/ports_raw.json tools/ports_baidu.json
           if git diff --cached --quiet; then
             echo "目录/名单无变化，跳过提交"
           else
