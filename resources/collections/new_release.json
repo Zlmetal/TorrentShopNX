@@ -1,5 +1,10 @@
 [
  {
+  "title": "武林群侠传 [NRO][homebrew]",
+  "title_id": "",
+  "metacritic": null
+ },
+ {
   "title": "火焰纹章 万缕千丝 [NRO][homebrew]",
   "title_id": "",
   "metacritic": null
@@ -45,13 +50,13 @@
   "metacritic": null
  },
  {
-  "title": "[GT赛车Pro] ([GT Racing Pro])",
-  "title_id": "01005E7028566000",
+  "title": "[冥狱战术] ([Hadean Tactics])",
+  "title_id": "0100CA1015DEC000",
   "metacritic": null
  },
  {
-  "title": "[冥狱战术] ([Hadean Tactics])",
-  "title_id": "0100CA1015DEC000",
+  "title": "[GT赛车Pro] ([GT Racing Pro])",
+  "title_id": "01005E7028566000",
   "metacritic": null
  },
  {
@@ -61,11 +66,6 @@
  },
  {
   "title": "刀剑封魔录 [NRO][homebrew]",
-  "title_id": "",
-  "metacritic": null
- },
- {
-  "title": "轩辕剑外传 汉之云 [NRO][homebrew]",
   "title_id": "",
   "metacritic": null
  }
